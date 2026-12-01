@@ -132,19 +132,34 @@ static void download_via_xfer_mechanism(gowhatsapp_message_t *gwamsg) {
     // MEMCHECK NOTE: purple_xfer_unref calls purple_xfer_destroy which MAY call purple_xfer_cancel_local if (purple_xfer_get_status(xfer) == PURPLE_XFER_STATUS_STARTED) which calls cancel_recv and cancel_local
 }
 
-static void replace_placeholder(gpointer key, gpointer value, gpointer user_data) {
-    char **text = user_data;
-    // A NULL replacement value (e.g. an unset alias, filename or extension) must NOT reach
-    // purple_strreplace: it asserts 'replacement != NULL', returns NULL, nulls *text, and the
-    // resulting NULL path later crashes g_path_get_dirname. Coalesce NULL to "" and skip once
-    // *text is NULL.
-    if (*text == NULL) {
-        return;
+struct placeholder {
+    const char *key;
+    const char *value; // NULL (e.g. an unset alias, filename or extension) is replaced by nothing
+};
+
+/*
+ * Replaces the placeholders in one pass over the template, the longest that matches first.
+ * What is put in is not looked at again: a file's name sent as "..$purple" stays as it is.
+ */
+static char *replace_placeholders(const char *template, const struct placeholder *placeholders, size_t count) {
+    GString *replaced = g_string_new(NULL);
+    for (const char *p = template; *p != '\0'; ) {
+        const struct placeholder *match = NULL;
+        if (*p == '$') {
+            for (size_t i = 0; i < count; i++) {
+                if (g_str_has_prefix(p, placeholders[i].key) && (match == NULL || strlen(placeholders[i].key) > strlen(match->key))) {
+                    match = &placeholders[i];
+                }
+            }
+        }
+        if (match != NULL) {
+            g_string_append(replaced, match->value ? match->value : "");
+            p += strlen(match->key);
+        } else {
+            g_string_append_c(replaced, *p++);
+        }
     }
-    // NOTE: I am not using g_string_replace here since the GLib shipped with win32 Pidgin is ancient
-    char *replaced = purple_strreplace(*text, key, value ? (const char *)value : "");
-    g_free(*text);
-    *text = replaced;
+    return g_string_free(replaced, FALSE);
 }
 
 char * gowhatsapp_attachment_fill_template(const char *template, time_t timestamp, const char *hash, const char *filename, const char *extension, const char *remote, const char *sender, const char *chat_alias, const char *buddy_alias, const char *messageid, PurpleMessageFlags flags) {
@@ -162,26 +177,20 @@ char * gowhatsapp_attachment_fill_template(const char *template, time_t timestam
         direction = "sent";
     }
 
-    // this hash table does not release keys since they are static
-    // it does not release values since they are not owned by this function
-    GHashTable *replacements = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, NULL);
-    // casts necessary to remove const
-    g_hash_table_insert(replacements, "$home", (char *)purple_home_dir());
-    g_hash_table_insert(replacements, "$purple", (char *)purple_user_dir());
-    g_hash_table_insert(replacements, "$hash", (char *)hash);
-    g_hash_table_insert(replacements, "$direction", (char *)direction);
-    g_hash_table_insert(replacements, "$remote", (char *)remote);
-    g_hash_table_insert(replacements, "$sender", (char *)sender);
-    g_hash_table_insert(replacements, "$name", (char *)buddy_alias);
-    g_hash_table_insert(replacements, "$title", (char *)chat_alias);
-    g_hash_table_insert(replacements, "$messageid", (char *)messageid);
-    g_hash_table_insert(replacements, "$extension", (char *)extension);
-    g_hash_table_insert(replacements, "$filename", (char *)filename);
-
-    char *replaced = g_strdup(purple_utf8_strftime(template, localtime(&timestamp)));
-    g_hash_table_foreach(replacements, replace_placeholder, &replaced);
-    g_hash_table_destroy(replacements);
-    return replaced;
+    const struct placeholder placeholders[] = {
+        {"$home", purple_home_dir()},
+        {"$purple", purple_user_dir()},
+        {"$hash", hash},
+        {"$direction", direction},
+        {"$remote", remote},
+        {"$sender", sender},
+        {"$name", buddy_alias},
+        {"$title", chat_alias},
+        {"$messageid", messageid},
+        {"$extension", extension},
+        {"$filename", filename},
+    };
+    return replace_placeholders(purple_utf8_strftime(template, localtime(&timestamp)), placeholders, G_N_ELEMENTS(placeholders));
 }
 
 #ifndef WIN32
@@ -220,6 +229,14 @@ void create_symlinks(PurpleAccount *account, const char *template, time_t timest
  * Aliases come from the server too, chosen by others: one of ".." would climb out of the directory.
  */
 gboolean gowhatsapp_alias_fits_path(const char *alias) {
+#ifdef WIN32
+    // what Windows does not take in a file's name
+    for (const char *c = alias ? alias : ""; *c != '\0'; c++) {
+        if ((unsigned char)*c < 0x20 || strchr("<>:\"|?*", *c) != NULL) {
+            return FALSE;
+        }
+    }
+#endif
     return alias != NULL && *alias != 0 && strchr(alias, '/') == NULL && strchr(alias, '\\') == NULL &&
         !purple_strequal(alias, ".") && !purple_strequal(alias, "..");
 }
