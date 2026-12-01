@@ -214,22 +214,30 @@ void create_symlinks(PurpleAccount *account, const char *template, time_t timest
 }
 #endif
 
+/*
+ * Whether an alias can name a directory: not empty, not "." or "..", no directory separator
+ * (characters unfit for use in file-system are not checked or escaped).
+ * Aliases come from the server too, chosen by others: one of ".." would climb out of the directory.
+ */
+gboolean gowhatsapp_alias_fits_path(const char *alias) {
+    return alias != NULL && *alias != 0 && strchr(alias, '/') == NULL && strchr(alias, '\\') == NULL &&
+        !purple_strequal(alias, ".") && !purple_strequal(alias, "..");
+}
+
 void download_to_templated_destination(gowhatsapp_message_t *gwamsg, const char *local_path_template) {
     const char *chat_alias = gwamsg->remoteJid;
     const char *buddy_alias = gwamsg->senderJid;
     PurpleBuddy *buddy = purple_blist_find_buddy(gwamsg->account, gwamsg->senderJid);
     if (buddy) {
         const char *alias = purple_buddy_get_alias(buddy);
-        // do not use alias if it is NULL, empty or containing directory separator (characters unfit for use in file-system are not checked or escaped)
-        if (alias != NULL && *alias != 0 && strchr(alias, '/') == NULL) {
+        if (gowhatsapp_alias_fits_path(alias)) {
             buddy_alias = alias;
         }
     }
     PurpleChat *chat = purple_blist_find_chat(gwamsg->account, gwamsg->remoteJid);
     if (chat) {
         const char *alias = purple_chat_get_name(chat);
-        // do not use alias if it is NULL, empty or containing directory separator (characters unfit for use in file-system are not checked or escaped)
-        if (alias != NULL && *alias != 0 && strchr(alias, '/') == NULL) {
+        if (gowhatsapp_alias_fits_path(alias)) {
             chat_alias = alias;
         }
     }
