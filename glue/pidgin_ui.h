@@ -27,11 +27,10 @@ gboolean gowhatsapp_pidgin_ui_available(void);
 #define GOWHATSAPP_DEFAULT_LINE_HEIGHT 16 // where the conversation's font is not known yet
 // where the conversation's width is not known yet, pictures are no wider than so many times the height they may have
 #define GOWHATSAPP_PICTURE_UNMEASURED_WIDTH 3
-// a picture to be shrunk more than so many times, which its file says it is, is not decoded at all:
+// a picture more than so many times as big, either way, as the biggest the font allows (as many lines
+// tall, three times as wide), which its file says it is, is not decoded at all, however big the window:
 // gdk-pixbuf decodes all but JPEG in full before shrinking it
 #define GOWHATSAPP_PICTURE_SHRINK_MAX 17
-// nor one of more pixels than this, however big the conversation is: what a camera makes is fewer
-#define GOWHATSAPP_PICTURE_PIXELS_MAX (64 * 1000 * 1000)
 
 // The biggest a picture is shown in this conversation
 void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int *height);

@@ -260,15 +260,16 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
  * before anything is decoded, cut down to the limits. One fitting them as it is may be an animation.
  * One whose size is beyond belief is not decoded.
  */
-// The size a picture is shown in; FALSE if it would be shrunk so much it is not to be decoded
+// The size a picture is shown in; FALSE if it is too big for the font to be decoded
 static gboolean shown_size(PurpleConversation *conv, int width, int height, int *shown_width, int *shown_height) {
     int max_width, max_height;
     gowhatsapp_pidgin_picture_limits(conv, &max_width, &max_height);
     *shown_width = width;
     *shown_height = height;
     gowhatsapp_fit_size(shown_width, shown_height, max_width, max_height);
-    return width > 0 && height > 0 && (gint64)width * height <= GOWHATSAPP_PICTURE_PIXELS_MAX &&
-        (gint64)width <= (gint64)*shown_width * GOWHATSAPP_PICTURE_SHRINK_MAX && (gint64)height <= (gint64)*shown_height * GOWHATSAPP_PICTURE_SHRINK_MAX;
+    return width > 0 && height > 0 &&
+        (gint64)height <= (gint64)GOWHATSAPP_PICTURE_SHRINK_MAX * max_height &&
+        (gint64)width <= (gint64)GOWHATSAPP_PICTURE_SHRINK_MAX * GOWHATSAPP_PICTURE_UNMEASURED_WIDTH * max_height;
 }
 
 static gboolean load_picture(PurpleConversation *conv, const char *path, GdkPixbuf **still, GdkPixbufAnimation **animation) {
