@@ -154,7 +154,7 @@ func gowhatsapp_go_fetch_media(account *PurpleAccount, who *C.char, id *C.char, 
 	chat, message_id, variant_key := C.GoString(who), C.GoString(id), C.GoString(variant)
 	handler, ok := handlers[account]
 	if !ok {
-		purple_media_fetched(account, chat, message_id, variant_key, "", nil, errors.New("Not connected."))
+		purple_media_fetched(account, chat, message_id, variant_key, "", "", errors.New("Not connected."))
 		return
 	}
 	handler.fetch_media(chat, message_id, variant_key, C.GoString(local_file_path), C.GoString(sha256_hex))
@@ -476,7 +476,7 @@ func purple_update_name(account *PurpleAccount, remoteJid string, pushName strin
  */
 func purple_handle_attachment(account *PurpleAccount, remoteJid string, isGroup bool, senderJid string, caption string, id string, timestamp time.Time,
 	data_type C.int, filename string, extension string, mimetype string, hash_hex string, length uint64, message whatsmeow.DownloadableMessage,
-	width uint32, height uint32, thumbnail []byte, has_bigger_thumbnail bool, variants []media_variant,
+	width uint32, height uint32, thumbnail []byte, thumbnail_width int, thumbnail_height int, has_cover bool, variants []media_variant,
 ) {
 	cmessage := C.struct_gowhatsapp_message{
 		account:         account,
@@ -496,12 +496,15 @@ func purple_handle_attachment(account *PurpleAccount, remoteJid string, isGroup 
 		text:            C.CString(caption),
 		width:           C.uint32_t(width),
 		height:          C.uint32_t(height),
-		hasThumbnail:    bool_to_Cchar(has_bigger_thumbnail),
 		variants:        variants_to_ntcstrarray(variants),
+		hasCover:        bool_to_Cchar(has_cover),
 	}
 	if len(thumbnail) > 0 {
+		// RGBA, four bytes a pixel, rows one after another
 		cmessage.blob = C.CBytes(thumbnail)
 		cmessage.blobsize = C.size_t(len(thumbnail))
+		cmessage.thumbnailWidth = C.uint32_t(thumbnail_width)
+		cmessage.thumbnailHeight = C.uint32_t(thumbnail_height)
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }
@@ -515,6 +518,30 @@ func variants_to_ntcstrarray(variants []media_variant) **C.char {
 		view[i] = C.CString(variant.key + "\t" + variant.label + "\t" + hex.EncodeToString(variant.sha256))
 	}
 	return cvariants
+}
+
+/*
+ * Tells purple the cover of a video or document, decoded, or why it could not be had.
+ */
+func purple_media_cover(account *PurpleAccount, remoteJid string, id string, pixels []byte, width int, height int, err error) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_media),
+		remoteJid: C.CString(remoteJid),
+		messageId: C.CString(id),
+		filename:  C.CString(media_variant_cover),
+	}
+	if err != nil {
+		cmessage.subtype = 1
+		cmessage.text = C.CString(err.Error())
+	} else {
+		// RGBA, as for thumbnails
+		cmessage.blob = C.CBytes(pixels)
+		cmessage.blobsize = C.size_t(len(pixels))
+		cmessage.width = C.uint32_t(width)
+		cmessage.height = C.uint32_t(height)
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
 }
 
 /*
@@ -534,7 +561,7 @@ func purple_media_variant(account *PurpleAccount, remoteJid string, id string, v
 /*
  * Tells purple the outcome of fetching a medium: where its file is, or its data, or why it failed.
  */
-func purple_media_fetched(account *PurpleAccount, remoteJid string, id string, variant string, path string, data []byte, err error) {
+func purple_media_fetched(account *PurpleAccount, remoteJid string, id string, variant string, path string, warning string, err error) {
 	cmessage := C.struct_gowhatsapp_message{
 		account:   account,
 		msgtype:   C.char(C.gowhatsapp_message_type_media),
@@ -548,9 +575,9 @@ func purple_media_fetched(account *PurpleAccount, remoteJid string, id string, v
 	} else {
 		cmessage.text = C.CString(path)
 	}
-	if len(data) > 0 {
-		cmessage.blob = C.CBytes(data)
-		cmessage.blobsize = C.size_t(len(data))
+	if warning != "" {
+		// why the file is neither shown nor opened
+		cmessage.name = C.CString(warning)
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }

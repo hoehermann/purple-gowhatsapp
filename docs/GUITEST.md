@@ -25,8 +25,8 @@ found that only the GUI showed.
 In the log, the plugin's own lines start with `whatsmeow:`. A medium being fetched is
 `Fetching medium <variant> of message <id>`, with `, as asked` when a click asked for it; its
 outcome is a `recieved media` line, with the file's path, or `Medium ... not fetched` and why.
-The variants are `o`, the file as sent (in standard quality, if an original follows), `t`, a
-video's bigger cover, `h`, the original sent in HD, and `v0`, `v1`... a video's other encodings.
+The variants are `o`, the file as sent (in standard quality, if an original follows), `h`, the
+original sent in HD, and `v0`, `v1`... a video's other encodings.
 
 Downloaded files go where the account's file-naming template says, or, without one, into
 `~/.purple/whatsapp-media/<chat>/`. Each is listed, by its SHA-256, in
@@ -58,7 +58,8 @@ finds a menu, as one of Pidgin's windows.
 With "Download media automatically" ticked for the account, send the test group a photo with a
 caption, from the phone.
 
-* The message shows at once: a blurred stand-in, of the size the photo is shown in, then the
+* The message shows at once: a blurred stand-in, of the size the photo is shown in (no taller than
+  23 lines of the conversation's text, nor wider than it), then the
   caption. Nothing waits for the download.
 * The photo takes the stand-in's place when it is here; what is below it does not move.
 * Log: `Fetching medium o`, then `recieved media` with the file's path: named after the
@@ -107,7 +108,6 @@ older video.
   "Video", with its size, length and file size, and, where WhatsApp made other encodings, one for
   each, with its quality, size and bit rate. A forwarded video often has the first only. One sent
   in HD has two: see P10.
-* Where the message has a bigger cover (`Fetching medium t`), it takes the stand-in's place.
 * Clicking a link, or the cover, downloads that form, with no dialog asking where, and opens it in
   the desktop's player. Clicking again opens the same file, without downloading it again.
 * Its file is named after the caption, or `VID-<date>-<message id>.mp4`; another encoding gets
@@ -170,3 +170,22 @@ button, shown for pictures bigger than standard quality).
   clicked before its message came, it waits for it.
 
 Since: the original's message was dropped, and the HD version could not be had at all.
+
+### P11. Big pictures and previews
+
+Send the group a tall photo (a screenshot of a long page will do), a PDF whose message shows a
+preview of its first page, and a video. Make the conversation's font bigger (Pidgin's
+preferences), and send another photo.
+
+* No picture is taller than 23 lines of the conversation's text, or wider than it: a bigger one
+  is shrunk, keeping its shape, a smaller one shown as it is. The second photo is taller, with the
+  bigger font.
+* The PDF's preview and the video's cover are shown in their own size, or shrunk to the same
+  limit, never enlarged; clicking one opens the file.
+* Each file opened from its link is as sent, in full.
+* A video or document whose message has a bigger cover (`Medium of message ... has a cover to
+  download` in the log) shows it in place of its thumbnail, shrunk to the same limits, once
+  `Fetching medium c` is answered. If the cover cannot be decrypted (`Medium c of message ... not
+  fetched`), the thumbnail stays.
+
+Since: pictures were shown as big as the window, and decoded in full however big they were.

@@ -25,14 +25,10 @@
 // so many messages' media are remembered before the oldest are forgotten
 #define MEDIA_ITEMS_MAX 5000
 
-// the size a stand-in is shown in where the conversation's own room is not known yet
-#define STANDIN_DEFAULT_WIDTH 400
-#define STANDIN_DEFAULT_HEIGHT 400
-
 // the variants of a medium, as media.go names them
 #define VARIANT_ORIGINAL "o"
-#define VARIANT_THUMBNAIL "t"
 #define VARIANT_HD "h" // announced by the message, sent as a message of its own
+#define VARIANT_COVER "c" // a bigger cover of a video or document than its thumbnail
 
 // what is to be done with a variant once it is fetched
 enum {
@@ -50,7 +46,8 @@ typedef struct {
     int standin_id; // the stand-in's id in the image store; 0 if there is none
     gboolean shows_picture; // the picture itself is written over the stand-in, not just a video's cover
     gboolean shown; // the stand-in has been written over
-    gboolean has_thumbnail; // a video has a bigger cover to download
+    gboolean has_cover; // a video or document has a bigger cover to download
+    gboolean cover_shown;
     char *path; // where the file goes
     char *name; // its name, for "Save Image..."
     char *sha256_hex;
@@ -191,6 +188,9 @@ static const char *picture_tooltip(media_item *item) {
     if (item->type == gowhatsapp_attachment_type_video) {
         return "Click to play the video";
     }
+    if (!item->shows_picture) {
+        return "Click to open the file";
+    }
     if (item->shown) {
         return "Click to open the picture";
     }
@@ -205,9 +205,8 @@ static void picture_clicked(gpointer data) {
         purple_notify_error(NULL, "WhatsApp", "Cannot open the file", "This message's media are no longer known. They are remembered only for the most recent messages, while Pidgin runs.");
         return;
     }
-    if (item->type == gowhatsapp_attachment_type_video) {
-        fetch_item(item, VARIANT_ORIGINAL, FETCH_OPEN | FETCH_ASKED);
-    } else if (item->shown) {
+    if (!item->shows_picture || item->shown) {
+        // the file itself, of which this is a preview, or the picture already shown
         fetch_item(item, VARIANT_ORIGINAL, FETCH_OPEN | FETCH_ASKED);
     } else {
         fetch_item(item, VARIANT_ORIGINAL, FETCH_SHOW | FETCH_ASKED);
@@ -269,35 +268,36 @@ static void media_link_clicked(const char *url) {
  * the thumbnail the message carries, else a box, a clear one for a sticker.
  * Returns its id in the image store, which the caller lets go of once the message is shown.
  */
-static int make_standin(PurpleConversation *conv, const void *thumbnail, size_t thumbnail_size, int width, int height, gboolean clear) {
-    GdkPixbuf *small = NULL;
-    if (thumbnail != NULL && thumbnail_size > 0) {
-        GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
-        gboolean written = gdk_pixbuf_loader_write(loader, thumbnail, thumbnail_size, NULL);
-        if (gdk_pixbuf_loader_close(loader, NULL) && written && gdk_pixbuf_loader_get_pixbuf(loader) != NULL) {
-            small = g_object_ref(gdk_pixbuf_loader_get_pixbuf(loader));
-        }
-        g_object_unref(loader);
+/*
+ * A copy of pixels Go decoded (RGBA, four bytes a pixel, rows one after another), as GdkPixbuf
+ * takes them, parsing nothing; NULL if there are not as many as the size says.
+ */
+static void free_pixels(guchar *pixels, gpointer data) {
+    g_free(pixels);
+}
+
+static GdkPixbuf *pixbuf_from_rgba(const void *pixels, size_t size, int width, int height) {
+    if (pixels == NULL || width <= 0 || height <= 0 || size != (size_t)width * height * 4) {
+        return NULL;
     }
-    if (width <= 0 || height <= 0) {
+    guchar *copy = g_malloc(size);
+    memcpy(copy, pixels, size);
+    return gdk_pixbuf_new_from_data(copy, GDK_COLORSPACE_RGB, TRUE, 8, width, height, width * 4, free_pixels, NULL);
+}
+
+static int make_standin(PurpleConversation *conv, GdkPixbuf *small, int width, int height, gboolean picture, gboolean clear) {
+    if ((!picture && small != NULL) || width <= 0 || height <= 0) {
+        // what is not written over later is shown in the size it came in; so is a picture of unknown size
         if (small == NULL) {
             return 0;
         }
-        // the size of the picture itself is not known: its thumbnail gives the shape
         width = gdk_pixbuf_get_width(small);
         height = gdk_pixbuf_get_height(small);
     }
-    // shown as Pidgin will show the picture: shrunk to fit the room the conversation has
-    int room_width = STANDIN_DEFAULT_WIDTH;
-    int room_height = STANDIN_DEFAULT_HEIGHT;
-    gowhatsapp_pidgin_picture_room(conv, &room_width, &room_height);
-    if (width > room_width - 2 || height > room_height - 2) {
-        double ratio_w = ((double)room_width - 2) / width;
-        double ratio_h = ((double)room_height - 2) / height;
-        double ratio = ratio_w < ratio_h ? ratio_w : ratio_h;
-        width = MAX((int)(width * ratio), 1);
-        height = MAX((int)(height * ratio), 1);
-    }
+    // a picture's stand-in in the size the picture will be shown in, and nothing bigger than the limits
+    int max_width, max_height;
+    gowhatsapp_pidgin_picture_limits(conv, &max_width, &max_height);
+    gowhatsapp_fit_size(&width, &height, max_width, max_height);
     GdkPixbuf *pixbuf = NULL;
     gchar *data = NULL;
     gsize size = 0;
@@ -439,8 +439,8 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
     item->id = g_strdup(gwamsg->messageId);
     item->isGroup = gwamsg->isGroup;
     item->type = gwamsg->subtype;
-    item->has_thumbnail = gwamsg->hasThumbnail;
     item->sha256_hex = g_strdup(gwamsg->hash_hex);
+    item->has_cover = gwamsg->hasCover;
     item->name = g_strdup_printf("%s%s", gwamsg->filename ? gwamsg->filename : "", gwamsg->extension ? gwamsg->extension : "");
 
     const char *chat_alias = NULL;
@@ -471,8 +471,10 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
 
     GString *html = g_string_new(NULL);
     PurpleConversation *conv = find_conversation(account, gwamsg->remoteJid, gwamsg->isGroup);
-    if (picture || item->type == gowhatsapp_attachment_type_video) {
-        item->standin_id = make_standin(conv, gwamsg->blob, gwamsg->blobsize, gwamsg->width, gwamsg->height, item->type == gowhatsapp_attachment_type_sticker);
+    // a document's preview too, such as its first page, if its sender's app made one
+    if (picture || item->type == gowhatsapp_attachment_type_video || (item->type == gowhatsapp_attachment_type_document && gwamsg->blob != NULL)) {
+        GdkPixbuf *thumbnail = pixbuf_from_rgba(gwamsg->blob, gwamsg->blobsize, gwamsg->thumbnailWidth, gwamsg->thumbnailHeight);
+        item->standin_id = make_standin(conv, thumbnail, gwamsg->width, gwamsg->height, picture, item->type == gowhatsapp_attachment_type_sticker);
         if (item->standin_id) {
             g_string_append_printf(html, "<img id=\"%d\">", item->standin_id);
         }
@@ -504,7 +506,7 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
         g_string_append(html, gwamsg->text);
     }
     PurpleMessageFlags flags = item->standin_id ? PURPLE_MESSAGE_IMAGES : 0;
-    item->waits_picture = automatic && item->standin_id && (picture || item->has_thumbnail);
+    item->waits_picture = automatic && item->standin_id && picture;
     item->waits_hd = hd_link != NULL;
     item->log_pending = item->waits_picture || item->waits_hd;
     if (item->log_pending) {
@@ -543,12 +545,10 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
     } else {
         g_free(key);
     }
-    if (automatic && item->standin_id) {
-        if (picture) {
-            fetch_item(item, VARIANT_ORIGINAL, FETCH_SHOW);
-        } else if (item->has_thumbnail) {
-            fetch_item(item, VARIANT_THUMBNAIL, FETCH_SHOW);
-        }
+    if (automatic && item->standin_id && picture) {
+        fetch_item(item, VARIANT_ORIGINAL, FETCH_SHOW);
+    } else if (automatic && item->standin_id && item->has_cover) {
+        fetch_item(item, VARIANT_COVER, FETCH_SHOW);
     }
 }
 
@@ -575,6 +575,19 @@ void gowhatsapp_media_fetched(gowhatsapp_message_t *gwamsg) {
         g_free(gwamsg->blob);
         return;
     }
+    if (purple_strequal(variant, VARIANT_COVER)) {
+        // shown in the size the thumbnail would be, written over it
+        if (item != NULL && item->standin_id && !item->cover_shown) {
+            PurpleConversation *conv = find_conversation(item->account, item->chat, item->isGroup);
+            GdkPixbuf *cover = pixbuf_from_rgba(gwamsg->blob, gwamsg->blobsize, gwamsg->width, gwamsg->height);
+            item->cover_shown = cover != NULL && gowhatsapp_pidgin_replace_picture_pixbuf(conv, item->standin_id, cover, item->name);
+            if (cover != NULL) {
+                g_object_unref(cover);
+            }
+        }
+        g_free(gwamsg->blob);
+        return;
+    }
     const char *path = gwamsg->text;
     if (item != NULL && purple_strequal(variant, VARIANT_ORIGINAL) && path && path[0] && !purple_strequal(item->downloaded, path)) {
         g_free(item->downloaded);
@@ -585,10 +598,25 @@ void gowhatsapp_media_fetched(gowhatsapp_message_t *gwamsg) {
         }
         #endif
     }
+    if (gwamsg->name && gwamsg->name[0]) {
+        // not what its sender says it is: neither shown nor opened, but left for whoever wants to look at it
+        purple_debug_warning(GOWHATSAPP_NAME, "Medium %s of message %s, %s, is not shown: %s\n", variant, gwamsg->messageId, path, gwamsg->name);
+        if (item != NULL && item->waits_picture && (what & FETCH_SHOW)) {
+            item->waits_picture = FALSE;
+            try_log(item);
+        }
+        if (what & FETCH_ASKED) {
+            char *reason = g_strdup_printf("%s\n\nThe file is %s", gwamsg->name, path);
+            purple_notify_warning(NULL, "WhatsApp", "The file was not opened", reason);
+            g_free(reason);
+        }
+        g_free(gwamsg->blob);
+        return;
+    }
     if ((what & FETCH_SHOW) && item != NULL && item->standin_id && !item->shown) {
         PurpleConversation *conv = find_conversation(item->account, item->chat, item->isGroup);
-        gboolean replaced = gowhatsapp_pidgin_replace_picture(conv, item->standin_id, path, gwamsg->blob, gwamsg->blobsize, item->name);
-        if (replaced && (item->shows_picture || !purple_strequal(variant, VARIANT_THUMBNAIL))) {
+        gboolean replaced = gowhatsapp_pidgin_replace_picture(conv, item->standin_id, path, item->name);
+        if (replaced) {
             item->shown = TRUE;
         }
         if (item->waits_picture) {
@@ -678,8 +706,8 @@ static void toggle_downloads(PurpleBlistNode *node, gpointer data) {
         if (item->account == account && purple_strequal(item->chat, chat) && item->standin_id && !item->shown) {
             if (item->shows_picture) {
                 fetch_item(item, VARIANT_ORIGINAL, FETCH_SHOW);
-            } else if (item->has_thumbnail) {
-                fetch_item(item, VARIANT_THUMBNAIL, FETCH_SHOW);
+            } else if (item->has_cover && !item->cover_shown) {
+                fetch_item(item, VARIANT_COVER, FETCH_SHOW);
             }
         }
     }

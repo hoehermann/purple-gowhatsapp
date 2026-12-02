@@ -75,13 +75,13 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 		downloadable whatsmeow.DownloadableMessage = nil
 		mimetype                                   = ""
 		// what is shown while the medium itself is not here
-		width     uint32                          = 0
-		height    uint32                          = 0
-		thumbnail []byte                          = nil
-		bigger    whatsmeow.DownloadableThumbnail = nil
-		variants  []media_variant                 = nil
-		kind                                      = ""
-		paired                                    = waE2E.ContextInfo_NOT_PAIRED_MEDIA
+		width     uint32          = 0
+		height    uint32          = 0
+		thumbnail []byte          = nil
+		variants  []media_variant = nil
+		cover     *media_cover    = nil
+		kind                      = ""
+		paired                    = waE2E.ContextInfo_NOT_PAIRED_MEDIA
 	)
 	{
 		im := message.GetImageMessage()
@@ -115,9 +115,7 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			length = vm.GetFileLength()
 			caption = vm.GetCaption()
 			width, height, thumbnail = vm.GetWidth(), vm.GetHeight(), vm.GetJPEGThumbnail()
-			if vm.GetThumbnailDirectPath() != "" {
-				bigger = vm
-			}
+			cover = video_cover(vm)
 			kind = "VID"
 			variants = video_variants(vm)
 			variants = append(variants, hd_announced(vm.GetContextInfo())...)
@@ -135,9 +133,7 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			length = ptv.GetFileLength()
 			caption = ptv.GetCaption()
 			width, height, thumbnail = ptv.GetWidth(), ptv.GetHeight(), ptv.GetJPEGThumbnail()
-			if ptv.GetThumbnailDirectPath() != "" {
-				bigger = ptv
-			}
+			cover = video_cover(ptv)
 			kind = "PTV"
 			variants = video_variants(ptv)
 		}
@@ -197,10 +193,16 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			mimetype = dm.GetMimetype()
 			length = dm.GetFileLength()
 			caption = dm.GetCaption()
+			// a preview of the document, such as its first page, if the sender's app made one
+			thumbnail = dm.GetJPEGThumbnail()
+			cover = document_cover(dm)
 			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, 0, 0, 0, "", length)}}
 		}
 	}
 	if data_type != C.gowhatsapp_attachment_type_none {
+		if cover != nil {
+			handler.log.Infof("Medium of message %s has a cover to download.", id)
+		}
 		if paired != waE2E.ContextInfo_NOT_PAIRED_MEDIA {
 			handler.log.Infof("Medium of message %s is paired: %v", id, paired)
 		}
@@ -212,6 +214,14 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 				variants[i].sha256 = downloadable.GetFileSHA256()
 				variants[i].length = length
 			}
+			if variants[i].mimetype == "" {
+				variants[i].mimetype = mimetype
+			}
+		}
+		// decoded here, the stand-in is made of its pixels; one that is no picture leaves it a box
+		thumbnail_rgba, thumbnail_width, thumbnail_height, err := thumbnail_pixels(thumbnail)
+		if err != nil && len(thumbnail) > 0 {
+			handler.log.Warnf("Thumbnail of message %s not shown: %v", id, err)
 		}
 		chat := source.Chat.ToNonAD().String()
 		sender := source.Sender.ToNonAD().String()
@@ -219,12 +229,12 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			media_key:  downloadable.GetMediaKey(),
 			media_type: whatsmeow.GetMediaType(downloadable),
 			original:   downloadable,
-			thumbnail:  bigger,
+			cover:      cover,
 			variants:   variants,
 		})
 		caption = escape_text(caption)
 		purple_handle_attachment(handler.account, chat, source.IsGroup, sender, caption, id, timestamp, data_type, filename, extension, mimetype, hash, length, downloadable,
-			width, height, thumbnail, bigger != nil, variants)
+			width, height, thumbnail_rgba, thumbnail_width, thumbnail_height, cover != nil, variants)
 	}
 }
 

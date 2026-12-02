@@ -7,12 +7,19 @@ import "C"
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,9 +42,9 @@ import (
 // the keys of a message's variants, as the purple part names them in its requests
 const (
 	media_variant_original  = "o" // the file as sent
-	media_variant_thumbnail = "t" // the bigger thumbnail of a video, kept in memory only
 	media_variant_processed = "v" // followed by the index of one of a video's other encodings
 	media_variant_hd        = "h" // the photo or video in HD, sent as a message of its own
+	media_variant_cover     = "c" // a bigger cover of a video or document than the one in the message, kept in memory only
 )
 
 type media_variant struct {
@@ -52,13 +59,61 @@ type media_variant struct {
 	downloadable whatsmeow.DownloadableMessage
 	// announced by the first message, not here yet
 	pending bool
+	// what its sender says it is
+	mimetype string
+}
+
+/*
+ * A cover uploaded apart from the medium: bigger than the thumbnail the message carries.
+ * whatsmeow downloads such thumbnails for link previews only; the keys of others are made
+ * from labels of their own, as other WhatsApp libraries (Baileys) have them.
+ */
+type media_cover struct {
+	direct_path string
+	sha256      []byte
+	enc_sha256  []byte
+	media_type  whatsmeow.MediaType
+	mms_type    string
+}
+
+func video_cover(vm *waE2E.VideoMessage) *media_cover {
+	if vm.GetThumbnailDirectPath() == "" {
+		return nil
+	}
+	return &media_cover{vm.GetThumbnailDirectPath(), vm.GetThumbnailSHA256(), vm.GetThumbnailEncSHA256(), "WhatsApp Video Thumbnail Keys", "thumbnail-video"}
+}
+
+func document_cover(dm *waE2E.DocumentMessage) *media_cover {
+	if dm.GetThumbnailDirectPath() == "" {
+		return nil
+	}
+	return &media_cover{dm.GetThumbnailDirectPath(), dm.GetThumbnailSHA256(), dm.GetThumbnailEncSHA256(), "WhatsApp Document Thumbnail Keys", "thumbnail-document"}
+}
+
+// fetch_cover downloads the cover and decodes it into pixels
+func (handler *Handler) fetch_cover(chat string, id string) ([]byte, int, int, error) {
+	entry := handler.media.get(chat, id)
+	if entry == nil || entry.cover == nil {
+		return nil, 0, 0, errors.New("This message has no cover to download.")
+	}
+	cover := entry.cover
+	media_key, enc_sha256 := entry.media_key, cover.enc_sha256
+	if enc_sha256 == nil || bytes.Equal(enc_sha256, cover.sha256) {
+		// not encrypted, as whatsmeow tells it
+		media_key, enc_sha256 = nil, nil
+	}
+	data, err := handler.client.DownloadMediaWithPath(context.TODO(), cover.direct_path, enc_sha256, cover.sha256, media_key, cover.media_type, cover.mms_type, false)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return thumbnail_pixels(data)
 }
 
 type media_entry struct {
 	media_key  []byte
 	media_type whatsmeow.MediaType
 	original   whatsmeow.DownloadableMessage
-	thumbnail  whatsmeow.DownloadableThumbnail // nil if the message has no thumbnail to download
+	cover      *media_cover // nil if there is none to download
 	variants   []media_variant
 }
 
@@ -411,6 +466,7 @@ func video_variants(vm *waE2E.VideoMessage) []media_variant {
 			sha256:      processed.GetFileSHA256(),
 			length:      processed.GetFileLength(),
 			extension:   fmt.Sprintf(" (%s %dp)", quality, processed.GetHeight()),
+			mimetype:    vm.GetMimetype(),
 		})
 	}
 	return variants
@@ -438,25 +494,129 @@ func (handler *Handler) fetch_media(chat string, id string, variant_key string, 
 	}
 	go func() {
 		defer handler.media.end_fetch(fetch_key)
-		path, data, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
-		purple_media_fetched(handler.account, chat, id, variant_key, path, data, err)
+		if variant_key == media_variant_cover {
+			pixels, width, height, err := handler.fetch_cover(chat, id)
+			purple_media_cover(handler.account, chat, id, pixels, width, height, err)
+			return
+		}
+		path, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
+		warning := ""
+		if err == nil && path != "" {
+			claimed := ""
+			if variant, ok := handler.media.variant(chat, id, variant_key); ok {
+				claimed = variant.mimetype
+			}
+			warning = type_mismatch(path, claimed)
+		}
+		purple_media_fetched(handler.account, chat, id, variant_key, path, warning, err)
 	}()
 }
 
-func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, []byte, error) {
+/*
+ * What a medium is, its sender's app says: WhatsApp's servers never see it unencrypted.
+ * A file whose start Go recognises as something else is neither shown nor opened.
+ * One Go does not recognise is taken to be what its sender says.
+ */
+
+// media_family names the kind of a MIME type, so that types meaning the same compare equal
+func media_family(mimetype string) string {
+	base := strings.ToLower(strings.TrimSpace(strings.SplitN(mimetype, ";", 2)[0]))
+	switch {
+	case base == "image/jpg":
+		return "image/jpeg"
+	case base == "audio/mp4" || base == "audio/x-m4a" || base == "audio/m4a" || base == "video/mp4":
+		return "mp4"
+	case base == "audio/ogg" || base == "video/ogg" || base == "application/ogg" || base == "audio/opus":
+		return "ogg"
+	case base == "audio/webm" || base == "video/webm":
+		return "webm"
+	case base == "audio/wav" || base == "audio/wave" || base == "audio/x-wav":
+		return "wav"
+	case base == "application/zip" || base == "application/x-zip-compressed" || strings.HasSuffix(base, "+zip") ||
+		strings.Contains(base, "openxmlformats") || strings.Contains(base, "opendocument") || strings.Contains(base, "epub"):
+		// documents of office suites and e-books are ZIP archives
+		return "zip"
+	}
+	return base
+}
+
+// the families http.DetectContentType recognises: a file said to be one of them must be found to be it
+var detected_families = map[string]bool{
+	"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true, "image/bmp": true,
+	"application/pdf": true, "mp4": true, "webm": true, "ogg": true, "wav": true, "audio/mpeg": true,
+	"zip": true, "application/x-gzip": true, "application/x-rar-compressed": true, "video/avi": true,
+}
+
+// type_mismatch says how the file is not what its sender says; empty if it is, or if Go cannot tell
+func type_mismatch(path string, claimed string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	file.Close()
+	detected_type := http.DetectContentType(head[:n])
+	detected := media_family(detected_type)
+	expected := media_family(claimed)
+	switch {
+	case expected == "" || expected == detected:
+		return ""
+	case detected == "application/octet-stream":
+		if !detected_families[expected] {
+			return ""
+		}
+		return fmt.Sprintf("Its sender says it is %s, but it is not.", claimed)
+	case detected == "text/plain" && !detected_families[expected]:
+		return ""
+	}
+	return fmt.Sprintf("Its sender says it is %s, but it is %s.", claimed, strings.SplitN(detected_type, ";", 2)[0])
+}
+
+// is_thumbnail tells whether a thumbnail is in a format Go's standard library decodes: JPEG, as
+// WhatsApp's apps make them, PNG, as they make stickers', or GIF, of which the first frame is shown
+func is_thumbnail(data []byte) bool {
+	detected := http.DetectContentType(data)
+	return detected == "image/jpeg" || detected == "image/png" || detected == "image/gif"
+}
+
+// thumbnails and covers are small by design: one bigger than this, as its header says, is not decoded
+const max_thumbnail_side = 1021
+
+/*
+ * thumbnail_pixels decodes a thumbnail or cover, which is JPEG, PNG or GIF, into RGBA pixels, not
+ * premultiplied, as GdkPixbuf takes them. Decoded by Go's decoders, which cannot overrun a buffer:
+ * no decoder in C sees what the sender's app made.
+ */
+func thumbnail_pixels(data []byte) ([]byte, int, int, error) {
+	if !is_thumbnail(data) {
+		return nil, 0, 0, errors.New("The thumbnail is not a picture.")
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if (format != "jpeg" && format != "png" && format != "gif") || config.Width <= 0 || config.Height <= 0 ||
+		config.Width > max_thumbnail_side || config.Height > max_thumbnail_side {
+		return nil, 0, 0, fmt.Errorf("A thumbnail of %d×%d in %s is not shown.", config.Width, config.Height, format)
+	}
+	picture, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	bounds := picture.Bounds()
+	pixels := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(pixels, pixels.Bounds(), picture, bounds.Min, draw.Src)
+	return pixels.Pix, bounds.Dx(), bounds.Dy(), nil
+}
+
+func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, error) {
 	entry := handler.media.get(chat, id)
 	if entry == nil {
 		if path := downloaded_media.find(sha256_hex, 0); path != "" {
-			return path, nil, nil
+			return path, nil
 		}
-		return "", nil, errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
-	}
-	if variant_key == media_variant_thumbnail {
-		if entry.thumbnail == nil {
-			return "", nil, errors.New("This message has no thumbnail to download.")
-		}
-		data, err := handler.client.DownloadThumbnail(context.TODO(), entry.thumbnail)
-		return "", data, err
+		return "", errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
 	}
 	found, ok := handler.media.variant(chat, id, variant_key)
 	// one announced comes in a message of its own, which may be on its way still
@@ -465,22 +625,22 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		found, ok = handler.media.variant(chat, id, variant_key)
 	}
 	if !ok {
-		return "", nil, fmt.Errorf("This message has no medium %q.", variant_key)
+		return "", fmt.Errorf("This message has no medium %q.", variant_key)
 	}
 	if found.pending {
-		return "", nil, errors.New("The HD version has not arrived.")
+		return "", errors.New("The HD version has not arrived.")
 	}
 	variant := &found
 	hash := hex.EncodeToString(variant.sha256)
 	if path := downloaded_media.find(hash, variant.length); path != "" {
-		return path, nil, nil
+		return path, nil
 	}
 	if local_path == "" {
-		return "", nil, errors.New("No place to save the file was given.")
+		return "", errors.New("No place to save the file was given.")
 	}
 	path, file, err := reserve_path(path_for_variant(local_path, *variant), hash, variant.length)
 	if err != nil {
-		return "", nil, fmt.Errorf("Failed to save the file: %v", err)
+		return "", fmt.Errorf("Failed to save the file: %v", err)
 	}
 	if file != nil {
 		err := handler.download_variant(file, entry, variant)
@@ -491,11 +651,11 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		if err != nil {
 			// created by this download, so no one else's
 			os.Remove(path)
-			return "", nil, fmt.Errorf("Failed to download: %v", err)
+			return "", fmt.Errorf("Failed to download: %v", err)
 		}
 	}
 	downloaded_media.add(hash, variant.length, path)
-	return path, nil, nil
+	return path, nil
 }
 
 // download_variant writes the variant into the file reserved for it, which the caller closes
@@ -564,6 +724,7 @@ func (handler *Handler) handle_associated_media(message *waE2E.Message, child *w
 			length:       im.GetFileLength(),
 			extension:    " (HD)",
 			downloadable: im,
+			mimetype:     im.GetMimetype(),
 		}
 	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, waE2E.MessageAssociation_STREAMED_HD_VIDEO_DUAL_UPLOAD:
 		vm := child.GetVideoMessage()
@@ -577,6 +738,7 @@ func (handler *Handler) handle_associated_media(message *waE2E.Message, child *w
 			length:       vm.GetFileLength(),
 			extension:    " (HD)",
 			downloadable: vm,
+			mimetype:     vm.GetMimetype(),
 		}
 	}
 	if variant.downloadable == nil {
