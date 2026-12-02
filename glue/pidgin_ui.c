@@ -46,9 +46,11 @@ static void (*p_pango_layout_get_pixel_size)(PangoLayout *layout, int *width, in
 static void (*p_gtk_imhtml_insert_html_at_iter)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GtkTextIter *iter);
 static void (*p_gtk_text_buffer_get_iter_at_mark)(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *mark);
 static gboolean (*p_gtk_text_iter_forward_char)(GtkTextIter *iter);
+static gboolean (*p_gtk_text_iter_forward_lines)(GtkTextIter *iter, gint count);
+static gboolean (*p_gtk_text_iter_forward_to_line_end)(GtkTextIter *iter);
+static gboolean (*p_gtk_text_iter_ends_line)(const GtkTextIter *iter);
 static GtkTextMark *(*p_gtk_text_buffer_create_mark)(GtkTextBuffer *buffer, const gchar *mark_name, const GtkTextIter *where, gboolean left_gravity);
 static GtkTextMark *(*p_gtk_text_buffer_get_mark)(GtkTextBuffer *buffer, const gchar *name);
-static void (*p_gtk_text_buffer_delete)(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end);
 
 static gboolean ui_available = FALSE;
 static gowhatsapp_link_clicked_cb link_clicked_handler = NULL;
@@ -88,9 +90,11 @@ gboolean gowhatsapp_pidgin_ui_init(gowhatsapp_link_clicked_cb link_clicked) {
         LOOK_UP(self, gtk_imhtml_insert_html_at_iter) &&
         LOOK_UP(self, gtk_text_buffer_get_iter_at_mark) &&
         LOOK_UP(self, gtk_text_iter_forward_char) &&
+        LOOK_UP(self, gtk_text_iter_forward_lines) &&
+        LOOK_UP(self, gtk_text_iter_forward_to_line_end) &&
+        LOOK_UP(self, gtk_text_iter_ends_line) &&
         LOOK_UP(self, gtk_text_buffer_create_mark) &&
-        LOOK_UP(self, gtk_text_buffer_get_mark) &&
-        LOOK_UP(self, gtk_text_buffer_delete);
+        LOOK_UP(self, gtk_text_buffer_get_mark);
     g_module_close(self);
     if (!found) {
         purple_debug_warning(GOWHATSAPP_NAME, "Pidgin's functions not found, media are shown as links.\n");
@@ -150,7 +154,7 @@ void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int 
     int room_height;
     *height = GOWHATSAPP_PICTURE_LINES * (line > 0 ? line : GOWHATSAPP_DEFAULT_LINE_HEIGHT);
     if (imhtml == NULL || !get_room(imhtml, width, &room_height)) {
-        *width = G_MAXINT;
+        *width = GOWHATSAPP_PICTURE_UNMEASURED_WIDTH * *height;
     }
 }
 
@@ -179,17 +183,46 @@ static char *mark_name_with(const char *mark_name, const char *end) {
     return g_strconcat(mark_name, end, NULL);
 }
 
-gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, const char *html, const char *mark_name) {
+static void insert_marked(GtkIMHtml *imhtml, GtkTextIter *at, const char *html, const char *mark_name);
+
+gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, int lines, const char *html, const char *mark_name) {
     GtkIMHtml *imhtml = get_imhtml(conv);
     struct scalable_data *sd = imhtml ? find_scalable(imhtml, image_id) : NULL;
     if (sd == NULL || sd->mark == NULL) {
         return FALSE;
     }
-    GtkTextBuffer *buffer = imhtml->text_buffer;
     GtkTextIter iter;
     // GtkIMHtml's mark is right before the picture
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &iter, sd->mark);
+    p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &iter, sd->mark);
     p_gtk_text_iter_forward_char(&iter);
+    if (lines > 0) {
+        // to the end of the last of the lines below the picture
+        p_gtk_text_iter_forward_lines(&iter, lines);
+        if (!p_gtk_text_iter_ends_line(&iter)) {
+            p_gtk_text_iter_forward_to_line_end(&iter);
+        }
+    }
+    insert_marked(imhtml, &iter, html, mark_name);
+    return TRUE;
+}
+
+gboolean gowhatsapp_pidgin_insert_after_marked(PurpleConversation *conv, const char *after_mark_name, const char *html, const char *mark_name) {
+    GtkIMHtml *imhtml = get_imhtml(conv);
+    char *end_name = imhtml ? mark_name_with(after_mark_name, "-end") : NULL;
+    GtkTextMark *end = end_name ? p_gtk_text_buffer_get_mark(imhtml->text_buffer, end_name) : NULL;
+    g_free(end_name);
+    if (end == NULL) {
+        return FALSE;
+    }
+    GtkTextIter iter;
+    p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &iter, end);
+    insert_marked(imhtml, &iter, html, mark_name);
+    return TRUE;
+}
+
+static void insert_marked(GtkIMHtml *imhtml, GtkTextIter *at, const char *html, const char *mark_name) {
+    GtkTextBuffer *buffer = imhtml->text_buffer;
+    GtkTextIter iter = *at;
     char *start = mark_name_with(mark_name, "-start");
     char *end = mark_name_with(mark_name, "-end");
     // what is inserted goes between them: the start stays before it, the end moves after it
@@ -198,31 +231,6 @@ gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int im
     p_gtk_imhtml_insert_html_at_iter(imhtml, html, GTK_IMHTML_NO_SCROLL, &iter);
     g_free(start);
     g_free(end);
-    return TRUE;
-}
-
-gboolean gowhatsapp_pidgin_replace_marked(PurpleConversation *conv, const char *mark_name, const char *html) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    if (imhtml == NULL) {
-        return FALSE;
-    }
-    GtkTextBuffer *buffer = imhtml->text_buffer;
-    char *start_name = mark_name_with(mark_name, "-start");
-    char *end_name = mark_name_with(mark_name, "-end");
-    GtkTextMark *start = p_gtk_text_buffer_get_mark(buffer, start_name);
-    GtkTextMark *end = p_gtk_text_buffer_get_mark(buffer, end_name);
-    g_free(start_name);
-    g_free(end_name);
-    if (start == NULL || end == NULL) {
-        return FALSE;
-    }
-    GtkTextIter from, to;
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &from, start);
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &to, end);
-    p_gtk_text_buffer_delete(buffer, &from, &to);
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &from, start);
-    p_gtk_imhtml_insert_html_at_iter(imhtml, html, GTK_IMHTML_NO_SCROLL, &from);
-    return TRUE;
 }
 
 /*
@@ -259,8 +267,8 @@ static gboolean shown_size(PurpleConversation *conv, int width, int height, int 
     *shown_width = width;
     *shown_height = height;
     gowhatsapp_fit_size(shown_width, shown_height, max_width, max_height);
-    return width > 0 && height > 0 &&
-        width / *shown_width <= GOWHATSAPP_PICTURE_SHRINK_MAX && height / *shown_height <= GOWHATSAPP_PICTURE_SHRINK_MAX;
+    return width > 0 && height > 0 && (gint64)width * height <= GOWHATSAPP_PICTURE_PIXELS_MAX &&
+        (gint64)width <= (gint64)*shown_width * GOWHATSAPP_PICTURE_SHRINK_MAX && (gint64)height <= (gint64)*shown_height * GOWHATSAPP_PICTURE_SHRINK_MAX;
 }
 
 static gboolean load_picture(PurpleConversation *conv, const char *path, GdkPixbuf **still, GdkPixbufAnimation **animation) {
@@ -386,6 +394,10 @@ static GtkWidget *picture_box(PurpleConversation *conv, int image_id) {
 gboolean gowhatsapp_pidgin_picture_on_click(PurpleConversation *conv, int image_id, const char *tooltip, gowhatsapp_picture_clicked_cb clicked, gpointer data, GDestroyNotify destroy) {
     GtkWidget *box = picture_box(conv, image_id);
     if (box == NULL) {
+        // the data goes with the picture, and there is none
+        if (destroy != NULL) {
+            destroy(data);
+        }
         return FALSE;
     }
     picture_click *click = g_new0(picture_click, 1);
@@ -409,11 +421,11 @@ void gowhatsapp_pidgin_picture_set_tooltip(PurpleConversation *conv, int image_i
 #else
 // built without Pidgin's headers
 
-gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, const char *html, const char *mark_name) {
+gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, int lines, const char *html, const char *mark_name) {
     return FALSE;
 }
 
-gboolean gowhatsapp_pidgin_replace_marked(PurpleConversation *conv, const char *mark_name, const char *html) {
+gboolean gowhatsapp_pidgin_insert_after_marked(PurpleConversation *conv, const char *after_mark_name, const char *html, const char *mark_name) {
     return FALSE;
 }
 
@@ -429,8 +441,8 @@ gboolean gowhatsapp_pidgin_ui_available(void) {
 }
 
 void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int *height) {
-    *width = G_MAXINT;
     *height = GOWHATSAPP_PICTURE_LINES * GOWHATSAPP_DEFAULT_LINE_HEIGHT;
+    *width = GOWHATSAPP_PICTURE_UNMEASURED_WIDTH * *height;
 }
 
 gboolean gowhatsapp_pidgin_replace_picture(PurpleConversation *conv, int image_id, const char *path, const char *name) {

@@ -181,9 +181,13 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		return
 	}
 	if child := message.GetAssociatedChildMessage().GetMessage(); child != nil {
-		// another form of a medium sent before, such as a photo in HD
-		handler.handle_associated_media(message, child, info.MessageSource.Chat.ToNonAD().String())
-		return
+		// another form of a medium sent before, such as a photo in HD, or else a message of its own
+		if handler.handle_associated_media(message, child, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.Sender.ToNonAD().String(), info.ID) {
+			// not shown, but known, should a reaction or a deletion name it
+			handler.add_to_cache(child, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
+			return
+		}
+		message = child
 	}
 	isEdit := false
 	{

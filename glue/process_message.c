@@ -134,6 +134,10 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             if (!gowhatsapp_message_is_old(gwamsg)) {
                 gowhatsapp_handle_attachment(gwamsg);
             } else {
+                if (gwamsg->download_handle) {
+                    gowhatsapp_go_delete_handle(gwamsg->download_handle);
+                    gwamsg->download_handle = 0;
+                }
                 g_free(gwamsg->blob); // the thumbnail
             }
             break;

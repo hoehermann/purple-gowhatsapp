@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.mau.fi/util/fallocate"
 	"go.mau.fi/whatsmeow"
@@ -52,7 +53,8 @@ func extension_from_mimetype(mimeType *string) string {
  */
 func sanitize_file_name(name string) string {
 	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune("/<>:|?*\x00\\\"", r) {
+		// control characters too: a tab or a newline in a name would break lists of names
+		if strings.ContainsRune("/<>:|?*\x00\\\"", r) || unicode.IsControl(r) {
 			return '_'
 		}
 		return r
@@ -81,7 +83,6 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 		variants  []media_variant = nil
 		cover     *media_cover    = nil
 		kind                      = ""
-		paired                    = waE2E.ContextInfo_NOT_PAIRED_MEDIA
 	)
 	{
 		im := message.GetImageMessage()
@@ -95,13 +96,7 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			caption = im.GetCaption()
 			width, height, thumbnail = im.GetWidth(), im.GetHeight(), im.GetJPEGThumbnail()
 			kind = "IMG"
-			what := "Photo"
-			if hd_follows(im.GetContextInfo()) {
-				what = standard_quality
-			}
-			variants = []media_variant{{key: media_variant_original, label: describe(what, width, height, 0, "", length)}}
-			variants = append(variants, hd_announced(im.GetContextInfo())...)
-			paired = im.GetContextInfo().GetPairedMediaType()
+			variants = []media_variant{{key: media_variant_original, label: describe("", mimetype, width, height, 0, "", length)}}
 		}
 	}
 	{
@@ -118,8 +113,6 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			cover = video_cover(vm)
 			kind = "VID"
 			variants = video_variants(vm)
-			variants = append(variants, hd_announced(vm.GetContextInfo())...)
-			paired = vm.GetContextInfo().GetPairedMediaType()
 		}
 	}
 	{
@@ -147,13 +140,11 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			data_type = C.gowhatsapp_attachment_type_audio
 			mimetype = am.GetMimetype()
 			length = am.GetFileLength()
-			what := "Audio"
 			kind = "AUD"
 			if am.GetPTT() {
-				what = "Voice message"
 				kind = "PTT"
 			}
-			variants = []media_variant{{key: media_variant_original, label: describe(what, 0, 0, am.GetSeconds(), "", length)}}
+			variants = []media_variant{{key: media_variant_original, label: describe("", mimetype, 0, 0, am.GetSeconds(), "", length)}}
 		}
 	}
 	{
@@ -167,13 +158,14 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			length = sm.GetFileLength()
 			width, height, thumbnail = sm.GetWidth(), sm.GetHeight(), sm.GetPngThumbnail()
 			kind = "STK"
-			variants = []media_variant{{key: media_variant_original, label: describe("Sticker", width, height, 0, "", length)}}
+			variants = []media_variant{{key: media_variant_original, label: describe("", mimetype, width, height, 0, "", length)}}
 		}
 	}
 	{
 		dm := message.GetDocumentMessage()
 		if dm != nil {
 			downloadable = dm
+			kind = "DOC"
 			hash = hex.EncodeToString(dm.GetFileSHA256())
 			filename = dm.GetFileName()
 			if filename == "" {
@@ -185,6 +177,7 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			if extension != "" {
 				// remove extension from filename for consistency when using file-naming template
 				filename = strings.TrimSuffix(filename, extension)
+				extension = sanitize_file_name(extension)
 			} else {
 				extension = extension_from_mimetype(dm.Mimetype)
 			}
@@ -196,15 +189,12 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			// a preview of the document, such as its first page, if the sender's app made one
 			thumbnail = dm.GetJPEGThumbnail()
 			cover = document_cover(dm)
-			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, 0, 0, 0, "", length)}}
+			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, mimetype, 0, 0, 0, "", length)}}
 		}
 	}
 	if data_type != C.gowhatsapp_attachment_type_none {
 		if cover != nil {
 			handler.log.Infof("Medium of message %s has a cover to download.", id)
-		}
-		if paired != waE2E.ContextInfo_NOT_PAIRED_MEDIA {
-			handler.log.Infof("Medium of message %s is paired: %v", id, paired)
 		}
 		if filename == "" {
 			filename = media_file_name(kind, caption, id, timestamp)
@@ -226,6 +216,7 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 		chat := source.Chat.ToNonAD().String()
 		sender := source.Sender.ToNonAD().String()
 		handler.media.put(chat, id, &media_entry{
+			sender:     sender,
 			media_key:  downloadable.GetMediaKey(),
 			media_type: whatsmeow.GetMediaType(downloadable),
 			original:   downloadable,

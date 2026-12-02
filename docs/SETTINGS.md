@@ -40,18 +40,18 @@
 
   Note: Attachment download behaviour is influenced by the `attachment-path-template` setting.
 
-  In Pidgin, media are shown as described under `download-media-automatically`, where `inline` and `both` both mean that photos and stickers are shown, and `xfer` that they are linked to, as any other file is.
+  In Pidgin, media are shown as described under `download-media-automatically`, where `inline` and `both` both mean that photos and stickers are shown, and `xfer` that they are linked to, as any other file is. With `inline`, photos and stickers are saved in a temporary directory, removed with what is in it when the plug-in is unloaded, as Pidgin quits.
 
 * `download-media-automatically` bool\
   Pidgin only. If set to true (default), photos and stickers are downloaded as their messages come. Each contact or group chat can override this from its menu in the buddy list (also found in the conversation window): "Download media automatically" or "Stop downloading media automatically".
 
-  In Pidgin, a message with a photo, a sticker or a video is shown at once, its picture as a stand-in: the low-quality thumbnail the message carries, else a grey box. The picture itself takes the stand-in's place when it has been downloaded, at once if media are downloaded automatically, else when the stand-in is clicked. A downloaded picture opens in the desktop's viewer when clicked. A video's cover, or a document's preview, is shown as the message carries it, and opens the file when clicked; where media are downloaded automatically, a bigger cover, if the sender uploaded one, takes its place.
+  In Pidgin, a message with a photo, a sticker or a video is shown at once, its picture as a stand-in: the low-quality thumbnail the message carries, else a grey box. The picture itself takes the stand-in's place when it has been downloaded, at once if media are downloaded automatically, else when the stand-in is clicked. A downloaded picture opens in the desktop's viewer when clicked. A file whose start shows it is not what its sender says (a "photo" that is a web page, say) is neither shown nor opened, its stand-in stays, and a click on it says why; one whose start says nothing either way is taken to be what its sender says. A video's cover, or a document's preview, is shown as the message carries it, and opens the file when clicked; where media are downloaded automatically, a bigger cover, if the sender uploaded one, takes its place.
 
-  No picture is shown taller than 23 lines of the conversation's text, nor wider than the conversation: a bigger one is shrunk as it is decoded. The files, and their links, are as sent.
+  No picture is shown taller than 23 lines of the conversation's text, nor wider than the conversation (or, while the conversation's width is not known yet, three times that height): a bigger one is shrunk as it is decoded. The files, and their links, are as sent.
 
-  Videos, recordings and documents get links, one for each form they can be had in: a video sent in HD has its original and the one in standard quality, and WhatsApp may have encoded it in others too. Clicking a link (or a video's cover) downloads the file, unless it is here already, and opens it with the desktop's program for it. Nothing asks where to save it: files go where `attachment-path-template` says, else to `$purple/whatsapp-media/$title/$filename$extension`. A file downloaded once is found again by its hash, listed in `whatsmeow-media.index` in the purple directory, and not downloaded twice.
+  Every medium gets links, one for each form it can be had in, saying only what its messages say of it: MIME type, size, length, file size, a document's name. A photo or video sent in HD comes in standard quality and in HD, and WhatsApp may have encoded a video in other forms too. Clicking a link (or a video's cover) downloads the file, unless it is here already, and opens it with the desktop's program for it, unless it is found not to be what its sender says, as above. Nothing asks where to save it: files go where `attachment-path-template` says, else to `$purple/whatsapp-media/$title/$filename$extension`. A file downloaded once is found again by its hash, listed in `whatsmeow-media.index` in the purple directory, and not downloaded twice.
 
-  The links (`whatsmeow://...`) are handled by the plug-in. They also work in the conversation log, after Pidgin restarts, for files downloaded before. The media of a message are remembered while Pidgin runs, for the most recent messages; older ones can no longer be downloaded.
+  The links (`whatsmeow://...`) are handled by the plug-in, and end with the name the file is saved under. They also work in the conversation log, after Pidgin restarts, for files downloaded before. The media of a message are remembered while Pidgin runs, for the most recent messages; older ones can no longer be downloaded.
 
   Other front-ends get media as described under `attachment-path-template`.
 
@@ -60,7 +60,7 @@
   Note: File transfers for group chats are supported since libpurple 2.14.0.
 
 * `attachment-path-template` string  
-  This is a template for specifying a path to a local file-name. Setting this to a non-empty value will enable the automated downloader which stores attachments immediately, completely bypassing libpurple's file transfer mechanism. This can be useful for message bridges with limited resources. Also it can help with maintaining the order of messages. Sub-directories will be created as needed. Profile pictures will be stored in the contact's directory.
+  This is a template for specifying a path to a local file-name. In Pidgin, it only sets where media are stored; `download-media-automatically` decides when they are downloaded. In other front-ends, setting this to a non-empty value will enable the automated downloader which stores attachments immediately, completely bypassing libpurple's file transfer mechanism. This can be useful for message bridges with limited resources. Also it can help with maintaining the order of messages. Sub-directories will be created as needed. Profile pictures will be stored in the contact's directory.
 
   Default value is the empty string.
 

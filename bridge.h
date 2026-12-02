@@ -84,7 +84,7 @@ struct gowhatsapp_message {
     char hasCover; /// a video or document has a cover to download, bigger than the thumbnail in blob
     uint32_t thumbnailWidth; /// the thumbnail in blob, decoded into RGBA pixels
     uint32_t thumbnailHeight;
-    char **variants; /// the forms a medium can be downloaded in, each "key<TAB>description<TAB>sha256"
+    char **variants; /// the forms a medium can be downloaded in, each "key<TAB>description<TAB>sha256<TAB>MIME type<TAB>addition to the file name"
 };
 typedef struct gowhatsapp_message gowhatsapp_message_t;
 

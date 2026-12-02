@@ -19,6 +19,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,10 +42,10 @@ import (
 
 // the keys of a message's variants, as the purple part names them in its requests
 const (
-	media_variant_original  = "o" // the file as sent
-	media_variant_processed = "v" // followed by the index of one of a video's other encodings
-	media_variant_hd        = "h" // the photo or video in HD, sent as a message of its own
-	media_variant_cover     = "c" // a bigger cover of a video or document than the one in the message, kept in memory only
+	media_variant_original   = "o" // the file as sent
+	media_variant_processed  = "v" // followed by the index of one of a video's other encodings
+	media_variant_associated = "a" // followed by the id of a message of its own carrying another form of the medium
+	media_variant_cover      = "c" // a bigger cover of a video or document than the one in the message, kept in memory only
 )
 
 type media_variant struct {
@@ -57,8 +58,6 @@ type media_variant struct {
 	extension   string // put into the name of the file, before the dot
 	// a medium sent as a message of its own has keys of its own
 	downloadable whatsmeow.DownloadableMessage
-	// announced by the first message, not here yet
-	pending bool
 	// what its sender says it is
 	mimetype string
 }
@@ -112,16 +111,18 @@ func (handler *Handler) fetch_cover(chat string, id string) ([]byte, int, int, e
 type media_entry struct {
 	media_key  []byte
 	media_type whatsmeow.MediaType
+	sender     string // only the medium's own sender may give it in other forms
 	original   whatsmeow.DownloadableMessage
 	cover      *media_cover // nil if there is none to download
 	variants   []media_variant
+	local_path string // where the medium is saved, as the front-end says
 }
-
-// so long a click on the link to a medium announced but not here yet waits for it
-const media_pending_wait = 2 * time.Minute
 
 // so many media are remembered for each account before the oldest are forgotten
 const media_entries_max = 2000
+
+// so many forms of one medium are taken; messages with more are shown as messages of their own
+const media_variants_max = 31
 
 type media_store struct {
 	mutex    sync.Mutex
@@ -158,6 +159,24 @@ func (store *media_store) get(chat string, id string) *media_entry {
 	return store.entries[media_entry_key(chat, id)]
 }
 
+// set_path remembers where the medium is saved, for links followed when the front-end no longer says it
+func (store *media_store) set_path(chat string, id string, path string) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if entry := store.entries[media_entry_key(chat, id)]; entry != nil {
+		entry.local_path = path
+	}
+}
+
+func (store *media_store) path(chat string, id string) string {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if entry := store.entries[media_entry_key(chat, id)]; entry != nil {
+		return entry.local_path
+	}
+	return ""
+}
+
 // variant gives a copy of one of the message's variants, as fetches run while others are added
 func (store *media_store) variant(chat string, id string, key string) (media_variant, bool) {
 	store.mutex.Lock()
@@ -172,12 +191,12 @@ func (store *media_store) variant(chat string, id string, key string) (media_var
 	return media_variant{}, false
 }
 
-// add_variant adds a form the message's medium came in later; false if the message is not known
-func (store *media_store) add_variant(chat string, id string, variant media_variant) bool {
+// add_variant adds a form the message's medium came in later; false if the message is not known, or not the sender's
+func (store *media_store) add_variant(chat string, id string, sender string, variant media_variant) bool {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	entry := store.entries[media_entry_key(chat, id)]
-	if entry == nil {
+	if entry == nil || entry.sender != sender {
 		return false
 	}
 	for i := range entry.variants {
@@ -185,6 +204,9 @@ func (store *media_store) add_variant(chat string, id string, variant media_vari
 			entry.variants[i] = variant
 			return true
 		}
+	}
+	if len(entry.variants) >= media_variants_max {
+		return false
 	}
 	entry.variants = append(entry.variants, variant)
 	return true
@@ -248,9 +270,14 @@ func (index *media_index) load() {
 		fields := strings.SplitN(scanner.Text(), "\t", 3)
 		if len(fields) == 3 {
 			length, err := strconv.ParseUint(fields[1], 10, 64)
+			path := fields[2]
+			if unquoted, unquote_err := strconv.Unquote(path); unquote_err == nil {
+				// written quoted, as paths may hold anything; earlier ones were not
+				path = unquoted
+			}
 			if err == nil {
 				// a later line about the same hash wins
-				index.files[fields[0]] = indexed_file{length, fields[2]}
+				index.files[fields[0]] = indexed_file{length, path}
 			}
 		}
 	}
@@ -308,7 +335,7 @@ func (index *media_index) add(sha256_hex string, length uint64, path string) {
 	if err != nil {
 		return
 	}
-	fmt.Fprintf(file, "%s\t%d\t%s\n", sha256_hex, length, path)
+	fmt.Fprintf(file, "%s\t%d\t%s\n", sha256_hex, length, strconv.Quote(path))
 	file.Close()
 }
 
@@ -384,6 +411,12 @@ func media_file_name(kind string, caption string, id string, timestamp time.Time
 			}
 			caption = strings.TrimRightFunc(cut, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
 		}
+		// a file's name may have 255 bytes: room is left for the date, a size, a number and the extension
+		const max_bytes = 191
+		for len(caption) > max_bytes {
+			_, size := utf8.DecodeLastRuneInString(caption)
+			caption = caption[:len(caption)-size]
+		}
 		return sanitize_file_name(fmt.Sprintf("%s %s", caption, date.Format("2006-01-02")))
 	}
 	return sanitize_file_name(fmt.Sprintf("%s-%s-%s", kind, date.Format("20060102"), id))
@@ -412,9 +445,16 @@ func format_duration(seconds uint32) string {
 	return fmt.Sprintf("%d s", seconds)
 }
 
-// describe joins what is known of a medium into the text of its link
-func describe(what string, width uint32, height uint32, seconds uint32, extra string, length uint64) string {
+// describe joins what the message says of a medium into the text of its link: a document's name,
+// if any, its MIME type, without parameters, its size, length, bit rate, and file size
+func describe(what string, mimetype string, width uint32, height uint32, seconds uint32, extra string, length uint64) string {
 	parts := []string{}
+	if what != "" {
+		parts = append(parts, what)
+	}
+	if base := strings.TrimSpace(strings.SplitN(mimetype, ";", 2)[0]); base != "" {
+		parts = append(parts, base)
+	}
 	if width > 0 && height > 0 {
 		parts = append(parts, fmt.Sprintf("%d×%d", width, height))
 	}
@@ -428,32 +468,27 @@ func describe(what string, width uint32, height uint32, seconds uint32, extra st
 		parts = append(parts, format_size(length))
 	}
 	if len(parts) == 0 {
-		return what
+		return "Download"
 	}
-	return what + ": " + strings.Join(parts, ", ")
+	return strings.Join(parts, ", ")
 }
 
 // video_variants lists a video as sent and the other encodings WhatsApp made of it
 func video_variants(vm *waE2E.VideoMessage) []media_variant {
-	what := "Video"
-	if hd_follows(vm.GetContextInfo()) {
-		what = standard_quality
-	}
 	variants := []media_variant{{
 		key:         media_variant_original,
-		label:       describe(what, vm.GetWidth(), vm.GetHeight(), vm.GetSeconds(), "", vm.GetFileLength()),
+		label:       describe("", vm.GetMimetype(), vm.GetWidth(), vm.GetHeight(), vm.GetSeconds(), "", vm.GetFileLength()),
 		direct_path: vm.GetDirectPath(),
 		sha256:      vm.GetFileSHA256(),
 		enc_sha256:  vm.GetFileEncSHA256(),
 		length:      vm.GetFileLength(),
 	}}
 	for i, processed := range vm.GetProcessedVideos() {
+		if len(variants) >= media_variants_max {
+			break
+		}
 		if processed.GetDirectPath() == "" {
 			continue
-		}
-		quality := strings.ToLower(processed.GetQuality().String())
-		if processed.GetQuality() == waE2E.ProcessedVideo_UNDEFINED {
-			quality = "other"
 		}
 		bitrate := ""
 		if processed.GetBitrate() > 0 {
@@ -461,11 +496,11 @@ func video_variants(vm *waE2E.VideoMessage) []media_variant {
 		}
 		variants = append(variants, media_variant{
 			key:         fmt.Sprintf("%s%d", media_variant_processed, i),
-			label:       describe("Video, "+quality+" quality", processed.GetWidth(), processed.GetHeight(), vm.GetSeconds(), bitrate, processed.GetFileLength()),
+			label:       describe("", vm.GetMimetype(), processed.GetWidth(), processed.GetHeight(), vm.GetSeconds(), bitrate, processed.GetFileLength()),
 			direct_path: processed.GetDirectPath(),
 			sha256:      processed.GetFileSHA256(),
 			length:      processed.GetFileLength(),
-			extension:   fmt.Sprintf(" (%s %dp)", quality, processed.GetHeight()),
+			extension:   form_extension(processed.GetWidth(), processed.GetHeight(), fmt.Sprintf("%d", i)),
 			mimetype:    vm.GetMimetype(),
 		})
 	}
@@ -499,13 +534,10 @@ func (handler *Handler) fetch_media(chat string, id string, variant_key string, 
 			purple_media_cover(handler.account, chat, id, pixels, width, height, err)
 			return
 		}
-		path, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
+		// the type its sender said, as read with the variant: not looked up again, as it may be forgotten meanwhile
+		path, claimed, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
 		warning := ""
 		if err == nil && path != "" {
-			claimed := ""
-			if variant, ok := handler.media.variant(chat, id, variant_key); ok {
-				claimed = variant.mimetype
-			}
 			warning = type_mismatch(path, claimed)
 		}
 		purple_media_fetched(handler.account, chat, id, variant_key, path, warning, err)
@@ -543,7 +575,8 @@ func media_family(mimetype string) string {
 // the families http.DetectContentType recognises: a file said to be one of them must be found to be it
 var detected_families = map[string]bool{
 	"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true, "image/bmp": true,
-	"application/pdf": true, "mp4": true, "webm": true, "ogg": true, "wav": true, "audio/mpeg": true,
+	// not audio/mpeg: Go recognises an MP3 by an ID3 tag only, which many have not
+	"application/pdf": true, "mp4": true, "webm": true, "ogg": true, "wav": true,
 	"zip": true, "application/x-gzip": true, "application/x-rar-compressed": true, "video/avi": true,
 }
 
@@ -560,7 +593,8 @@ func type_mismatch(path string, claimed string) string {
 	detected := media_family(detected_type)
 	expected := media_family(claimed)
 	switch {
-	case expected == "" || expected == detected:
+	case expected == "" || expected == "application/octet-stream" || expected == "binary/octet-stream" || expected == detected:
+		// its sender does not say what it is
 		return ""
 	case detected == "application/octet-stream":
 		if !detected_families[expected] {
@@ -568,6 +602,9 @@ func type_mismatch(path string, claimed string) string {
 		}
 		return fmt.Sprintf("Its sender says it is %s, but it is not.", claimed)
 	case detected == "text/plain" && !detected_families[expected]:
+		return ""
+	case (detected == "zip" || detected == "text/xml") && !detected_families[expected]:
+		// containers many other types are made in: no proof of a mismatch
 		return ""
 	}
 	return fmt.Sprintf("Its sender says it is %s, but it is %s.", claimed, strings.SplitN(detected_type, ";", 2)[0])
@@ -610,37 +647,34 @@ func thumbnail_pixels(data []byte) ([]byte, int, int, error) {
 	return pixels.Pix, bounds.Dx(), bounds.Dy(), nil
 }
 
-func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, error) {
+func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, string, error) {
 	entry := handler.media.get(chat, id)
 	if entry == nil {
 		if path := downloaded_media.find(sha256_hex, 0); path != "" {
-			return path, nil
+			// what its sender said it is is not known any more: the file's extension, by which the
+			// desktop opens it, says what it should be
+			return path, mime.TypeByExtension(filepath.Ext(path)), nil
 		}
-		return "", errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
+		return "", "", errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
 	}
 	found, ok := handler.media.variant(chat, id, variant_key)
-	// one announced comes in a message of its own, which may be on its way still
-	for waited := time.Duration(0); ok && found.pending && waited < media_pending_wait; waited += time.Second {
-		time.Sleep(time.Second)
-		found, ok = handler.media.variant(chat, id, variant_key)
-	}
 	if !ok {
-		return "", fmt.Errorf("This message has no medium %q.", variant_key)
-	}
-	if found.pending {
-		return "", errors.New("The HD version has not arrived.")
+		return "", "", fmt.Errorf("This message has no medium %q.", variant_key)
 	}
 	variant := &found
 	hash := hex.EncodeToString(variant.sha256)
 	if path := downloaded_media.find(hash, variant.length); path != "" {
-		return path, nil
+		return path, variant.mimetype, nil
 	}
 	if local_path == "" {
-		return "", errors.New("No place to save the file was given.")
+		local_path = handler.media.path(chat, id)
+	}
+	if local_path == "" {
+		return "", "", errors.New("No place to save the file was given.")
 	}
 	path, file, err := reserve_path(path_for_variant(local_path, *variant), hash, variant.length)
 	if err != nil {
-		return "", fmt.Errorf("Failed to save the file: %v", err)
+		return "", "", fmt.Errorf("Failed to save the file: %v", err)
 	}
 	if file != nil {
 		err := handler.download_variant(file, entry, variant)
@@ -651,11 +685,11 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		if err != nil {
 			// created by this download, so no one else's
 			os.Remove(path)
-			return "", fmt.Errorf("Failed to download: %v", err)
+			return "", "", fmt.Errorf("Failed to download: %v", err)
 		}
 	}
 	downloaded_media.add(hash, variant.length, path)
-	return path, nil
+	return path, variant.mimetype, nil
 }
 
 // download_variant writes the variant into the file reserved for it, which the caller closes
@@ -671,83 +705,87 @@ func (handler *Handler) download_variant(file *os.File, entry *media_entry, vari
 	if !fallocate_supported(file) {
 		destination = unpreallocated_file{file}
 	}
-	return handler.client.DownloadMediaWithPathToFile(context.TODO(), variant.direct_path, variant.enc_sha256, variant.sha256, entry.media_key, entry.media_type, "", false, destination)
+	media_key := entry.media_key
+	if variant.enc_sha256 == nil {
+		// not encrypted, as whatsmeow tells it
+		media_key = nil
+	}
+	return handler.client.DownloadMediaWithPathToFile(context.TODO(), variant.direct_path, variant.enc_sha256, variant.sha256, media_key, entry.media_type, "", false, destination)
 }
 
 /*
- * A photo or video sent in HD comes as one in standard quality, as WhatsApp calls it,
- * followed by the original, in a message of its own.
+ * A message may refer to an earlier one and carry nothing but another form of its medium: a photo
+ * or video in HD, an original, another encoding, as it may call it. That message is not shown:
+ * the earlier one gets a link to the form, saying its type and size, not what it is called.
+ * Whether the earlier one said such a message would follow does not matter: it is not waited
+ * for, and need not come.
  */
-const (
-	standard_quality = "Standard quality"
-	original_quality = "Original"
-)
 
-// hd_follows tells whether the medium says its original follows in a message of its own
-func hd_follows(context_info *waE2E.ContextInfo) bool {
-	switch context_info.GetPairedMediaType() {
-	case waE2E.ContextInfo_SD_IMAGE_PARENT, waE2E.ContextInfo_SD_VIDEO_PARENT:
-		return true
+// form_extension tells the file of another form from the medium's: by its size, else by what is given
+func form_extension(width uint32, height uint32, otherwise string) string {
+	if width > 0 && height > 0 {
+		return fmt.Sprintf(" (%dx%d)", width, height)
 	}
-	return false
+	return " (" + sanitize_file_name(otherwise) + ")"
 }
 
-// hd_announced is the link to the original of a medium, whose size comes with the message to follow, if one will
-func hd_announced(context_info *waE2E.ContextInfo) []media_variant {
-	if !hd_follows(context_info) {
+// associated_medium is the form of a medium the message carries, or nil if it carries none
+func associated_medium(child *waE2E.Message, key string, id string) *media_variant {
+	variant := media_variant{key: key, extension: form_extension(0, 0, id)}
+	if im := child.GetImageMessage(); im != nil {
+		variant.downloadable, variant.mimetype = im, im.GetMimetype()
+		variant.label = describe("", im.GetMimetype(), im.GetWidth(), im.GetHeight(), 0, "", im.GetFileLength())
+		variant.extension = form_extension(im.GetWidth(), im.GetHeight(), id)
+	} else if vm := child.GetVideoMessage(); vm != nil {
+		variant.downloadable, variant.mimetype = vm, vm.GetMimetype()
+		variant.label = describe("", vm.GetMimetype(), vm.GetWidth(), vm.GetHeight(), vm.GetSeconds(), "", vm.GetFileLength())
+		variant.extension = form_extension(vm.GetWidth(), vm.GetHeight(), id)
+	} else if vm := child.GetPtvMessage(); vm != nil {
+		variant.downloadable, variant.mimetype = vm, vm.GetMimetype()
+		variant.label = describe("", vm.GetMimetype(), vm.GetWidth(), vm.GetHeight(), vm.GetSeconds(), "", vm.GetFileLength())
+		variant.extension = form_extension(vm.GetWidth(), vm.GetHeight(), id)
+	} else if am := child.GetAudioMessage(); am != nil {
+		variant.downloadable, variant.mimetype = am, am.GetMimetype()
+		variant.label = describe("", am.GetMimetype(), 0, 0, am.GetSeconds(), "", am.GetFileLength())
+	} else if sm := child.GetStickerMessage(); sm != nil {
+		variant.downloadable, variant.mimetype = sm, sm.GetMimetype()
+		variant.label = describe("", sm.GetMimetype(), sm.GetWidth(), sm.GetHeight(), 0, "", sm.GetFileLength())
+		variant.extension = form_extension(sm.GetWidth(), sm.GetHeight(), id)
+	} else if dm := child.GetDocumentMessage(); dm != nil {
+		variant.downloadable, variant.mimetype = dm, dm.GetMimetype()
+		variant.label = describe(dm.GetFileName(), dm.GetMimetype(), 0, 0, 0, "", dm.GetFileLength())
+	} else {
 		return nil
 	}
-	return []media_variant{{key: media_variant_hd, label: original_quality, extension: " (HD)", pending: true}}
+	variant.sha256 = variant.downloadable.GetFileSHA256()
+	variant.length = uint64(0)
+	if sized, ok := variant.downloadable.(interface{ GetFileLength() uint64 }); ok {
+		variant.length = sized.GetFileLength()
+	}
+	return &variant
 }
 
 /*
- * A photo or video sent in HD comes twice: as usual, and then in HD, as a message of its own
- * naming the first. The HD one becomes a form the first can be had in, linked to but not shown.
+ * handle_associated_media makes the medium the message carries a form of the earlier message's,
+ * telling whether it did. One whose earlier message is not known here, such as an album's photos,
+ * whose earlier message carries none, or one come before it, or one from another sender, is shown
+ * as a message of its own.
  */
-func (handler *Handler) handle_associated_media(message *waE2E.Message, child *waE2E.Message, chat string) {
+func (handler *Handler) handle_associated_media(message *waE2E.Message, child *waE2E.Message, chat string, sender string, id string) bool {
 	association := child.GetMessageContextInfo().GetMessageAssociation()
 	if association == nil {
 		association = message.GetMessageContextInfo().GetMessageAssociation()
 	}
 	parent := association.GetParentMessageKey().GetID()
-	var variant media_variant
-	switch association.GetAssociationType() {
-	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD:
-		im := child.GetImageMessage()
-		if im == nil {
-			break
-		}
-		variant = media_variant{
-			key:          media_variant_hd,
-			label:        describe(original_quality, im.GetWidth(), im.GetHeight(), 0, "", im.GetFileLength()),
-			sha256:       im.GetFileSHA256(),
-			length:       im.GetFileLength(),
-			extension:    " (HD)",
-			downloadable: im,
-			mimetype:     im.GetMimetype(),
-		}
-	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, waE2E.MessageAssociation_STREAMED_HD_VIDEO_DUAL_UPLOAD:
-		vm := child.GetVideoMessage()
-		if vm == nil {
-			break
-		}
-		variant = media_variant{
-			key:          media_variant_hd,
-			label:        describe(original_quality, vm.GetWidth(), vm.GetHeight(), vm.GetSeconds(), "", vm.GetFileLength()),
-			sha256:       vm.GetFileSHA256(),
-			length:       vm.GetFileLength(),
-			extension:    " (HD)",
-			downloadable: vm,
-			mimetype:     vm.GetMimetype(),
-		}
+	if parent == "" {
+		return false
 	}
-	if variant.downloadable == nil {
-		handler.log.Infof("Ignoring associated message of type %v for %s.", association.GetAssociationType(), parent)
-		return
+	variant := associated_medium(child, media_variant_associated+id, id)
+	// a group's member cannot give another's medium in a form of their own
+	if variant == nil || !handler.media.add_variant(chat, parent, sender, *variant) {
+		handler.log.Infof("Message %s, of association %v to %s, is shown on its own.", id, association.GetAssociationType(), parent)
+		return false
 	}
-	if !handler.media.add_variant(chat, parent, variant) {
-		handler.log.Infof("Ignoring the HD medium of message %s, which is not known.", parent)
-		return
-	}
-	purple_media_variant(handler.account, chat, parent, variant)
+	purple_media_variant(handler.account, chat, parent, *variant)
+	return true
 }

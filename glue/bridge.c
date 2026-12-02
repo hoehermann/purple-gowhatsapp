@@ -2,6 +2,7 @@
 #include "constants.h"
 #include "../bridge.h"
 #include "bridge.h"
+#include "libwhatsmeow.h" // for gowhatsapp_go_delete_handle
 
 /*
  * This is the C/gtk side of the go → C communication.
@@ -23,8 +24,15 @@
 // a message not handled: what only its handler would release
 static void drop_message(gowhatsapp_message_t * gwamsg) {
     if (gwamsg->msgtype == gowhatsapp_message_type_attachment || gwamsg->msgtype == gowhatsapp_message_type_media) {
+        if (gwamsg->download_handle) {
+            gowhatsapp_go_delete_handle(gwamsg->download_handle);
+            gwamsg->download_handle = 0;
+        }
         g_free(gwamsg->blob);
         gwamsg->blob = NULL;
+    }
+    if (gwamsg->msgtype == gowhatsapp_message_type_media) {
+        gowhatsapp_media_dropped(gwamsg);
     }
 }
 

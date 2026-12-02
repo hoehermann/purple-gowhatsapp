@@ -160,6 +160,13 @@ func gowhatsapp_go_fetch_media(account *PurpleAccount, who *C.char, id *C.char, 
 	handler.fetch_media(chat, message_id, variant_key, C.GoString(local_file_path), C.GoString(sha256_hex))
 }
 
+//export gowhatsapp_go_media_path
+func gowhatsapp_go_media_path(account *PurpleAccount, who *C.char, id *C.char, local_file_path *C.char) {
+	if handler, ok := handlers[account]; ok {
+		handler.media.set_path(C.GoString(who), C.GoString(id), C.GoString(local_file_path))
+	}
+}
+
 //export gowhatsapp_go_delete_handle
 func gowhatsapp_go_delete_handle(download_handle C.uintptr_t) {
 	h := cgo.Handle(download_handle)
@@ -509,13 +516,18 @@ func purple_handle_attachment(account *PurpleAccount, remoteJid string, isGroup 
 	C.gowhatsapp_process_message_bridge(cmessage)
 }
 
-// variants_to_ntcstrarray lists a medium's variants as "key<TAB>label<TAB>sha256 in hex"
+// variants_to_ntcstrarray lists a medium's variants as "key<TAB>label<TAB>sha256 in hex<TAB>MIME type<TAB>what its file name adds"
 func variants_to_ntcstrarray(variants []media_variant) **C.char {
 	var cvariants **C.char = nil
 	cvariants = (**C.char)(C.calloc(C.size_t(len(variants)+1), C.size_t(unsafe.Sizeof(cvariants))))
 	view := unsafe.Slice((**C.char)(cvariants), len(variants))
 	for i, variant := range variants {
-		view[i] = C.CString(variant.key + "\t" + variant.label + "\t" + hex.EncodeToString(variant.sha256))
+		// the fields are separated by tabs: none is in them
+		fields := []string{variant.key, variant.label, hex.EncodeToString(variant.sha256), variant.mimetype, variant.extension}
+		for f := range fields {
+			fields[f] = strings.ReplaceAll(fields[f], "\t", " ")
+		}
+		view[i] = C.CString(strings.Join(fields, "\t"))
 	}
 	return cvariants
 }
@@ -553,6 +565,7 @@ func purple_media_variant(account *PurpleAccount, remoteJid string, id string, v
 		msgtype:   C.char(C.gowhatsapp_message_type_media_variant),
 		remoteJid: C.CString(remoteJid),
 		messageId: C.CString(id),
+		isGroup:   bool_to_Cchar(strings.HasSuffix(remoteJid, "@"+types.GroupServer)),
 		variants:  variants_to_ntcstrarray([]media_variant{variant}),
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)

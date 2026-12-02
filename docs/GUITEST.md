@@ -25,8 +25,8 @@ found that only the GUI showed.
 In the log, the plugin's own lines start with `whatsmeow:`. A medium being fetched is
 `Fetching medium <variant> of message <id>`, with `, as asked` when a click asked for it; its
 outcome is a `recieved media` line, with the file's path, or `Medium ... not fetched` and why.
-The variants are `o`, the file as sent (in standard quality, if an original follows), `h`, the
-original sent in HD, and `v0`, `v1`... a video's other encodings.
+The variants are `o`, the file as sent (in standard quality, if one in HD follows), `h`, the one
+sent in HD, `c`, a cover bigger than the thumbnail, and `v0`, `v1`... a video's other encodings.
 
 Downloaded files go where the account's file-naming template says, or, without one, into
 `~/.purple/whatsapp-media/<chat>/`. Each is listed, by its SHA-256, in
@@ -61,7 +61,9 @@ caption, from the phone.
 * The message shows at once: a blurred stand-in, of the size the photo is shown in (no taller than
   23 lines of the conversation's text, nor wider than it), then the
   caption. Nothing waits for the download.
-* The photo takes the stand-in's place when it is here; what is below it does not move.
+* The photo takes the stand-in's place when it is here; what is below it does not move. Below
+  it, a link gives the photo as sent, saying only what the message says of it: "image/jpeg,
+  2048×1536, 256 kB".
 * Log: `Fetching medium o`, then `recieved media` with the file's path: named after the
   caption's first words and the date, in the template's directory or the default one.
 * Pointing at the photo says "Click to open the picture"; a click opens it in the desktop's
@@ -105,9 +107,9 @@ Send the group a video recorded on the phone, in HD if the phone offers it, and 
 older video.
 
 * Each shows at once with its cover as a stand-in, and a link for each form it can be had in:
-  "Video", with its size, length and file size, and, where WhatsApp made other encodings, one for
-  each, with its quality, size and bit rate. A forwarded video often has the first only. One sent
-  in HD has two: see P10.
+  its size, length and file size ("video/mp4, 768×576, 36 s, 6.3 MB"), and, where WhatsApp made other
+  encodings, one for each, with its bit rate too. A forwarded video often has the first only. One
+  sent in HD has two: see P10.
 * Clicking a link, or the cover, downloads that form, with no dialog asking where, and opens it in
   the desktop's player. Clicking again opens the same file, without downloading it again.
 * Its file is named after the caption, or `VID-<date>-<message id>.mp4`; another encoding gets
@@ -128,7 +130,8 @@ Send the group a still sticker and an animated one, the same animated one twice.
 
 Send the group a voice message and a PDF.
 
-* Each is a link: "Voice message" with its length and size, the PDF by its own name and size.
+* Each is a link: the recording's type, length and size ("audio/ogg, 12 s, 30 kB"), the PDF's
+  name, type and size.
 * Clicking one downloads it and opens it in the desktop's program for it.
 
 ### P7. Media from before a restart
@@ -159,17 +162,23 @@ Run the same account in Finch, or another front-end without Pidgin's window.
 Send the group a photo, and a video, with "HD quality" picked in the phone's editor (its "HD"
 button, shown for pictures bigger than standard quality).
 
-* The message shows at once, the picture in standard quality, as without HD, with a link to the
-  original right under it: "Original", at first without its size. The log has `Medium of message
-  ... is paired: SD_IMAGE_PARENT` (or `SD_VIDEO_PARENT`).
-* A moment later, as the original's own message comes (`recieved media_variant`), the link says
-  its size too: "Original: 4032×3024, 3.1 MB". The one in standard quality is "Standard
-  quality: ...". Nothing is downloaded for it.
-* The log viewer has the message once, with the link as it ended up.
-* Clicking "Original" downloads it, next to the other, " (HD)" added to its name, and opens it;
-  clicked before its message came, it waits for it.
+* The message shows at once, the picture in standard quality, as without HD, with its link.
+  Nothing is said of an HD version to come, even if the message says one will.
+* A moment later, as the HD one's own message comes (`recieved media_variant`), a link to it is
+  added under the picture: "image/jpeg, 4032×3024, 3.1 MB", its type and its size, not what its
+  message calls it. Nothing is downloaded for it. A second such message (as `ORIGINAL_IMAGE_...`
+  or `HEVC_VIDEO_...` in the log) adds its link after the first.
+* The log has the message, and then the added link on a line of its own, "For an earlier
+  message".
+* Clicking the link downloads the HD one, next to the other, its size added to its name
+  ("IMG-... (4032x3024).jpg"), and opens it.
+* Where media are downloaded automatically and the HD picture's message comes before the photo
+  in standard quality is downloaded (a slow connection shows it), the HD picture is downloaded
+  too, and whichever is here first, and not too big to decode, takes the stand-in's place.
+* A message of another form whose earlier message is not known here, as an album's photos are,
+  is shown as a message of its own (`... is shown on its own` in the log), not dropped.
 
-Since: the original's message was dropped, and the HD version could not be had at all.
+Since: the HD one's message was dropped, and the HD version could not be had at all.
 
 ### P11. Big pictures and previews
 
