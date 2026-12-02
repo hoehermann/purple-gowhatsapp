@@ -68,8 +68,8 @@ caption, from the phone.
   caption's first words and the date, in the template's directory or the default one.
 * Pointing at the photo says "Click to open the picture"; a click opens it in the desktop's
   viewer: `Fetching medium o ..., as asked`, answered at once from the index, not downloaded
-  again, then `gtknotify: Executing xdg-open`. Its menu's "Save Image..." suggests the file's
-  name.
+  again, then `gtknotify: Executing xdg-open`. Its menu (right button) has Pidgin's own items, then
+  "Open File", "Save File..." and "Copy File" (see P14).
 
 Since: a photo was shown only once downloaded, on the main loop, which stopped Pidgin meanwhile.
 
@@ -219,15 +219,33 @@ Since: files were opened, and pictures decoded, whatever their contents were.
 ### P13. Pictures written into the message
 
 Send the group a photo; once it is shown, forward the same photo to the group again. Send an
-animated sticker. Copy the photo shown (select it with the text around it, Ctrl+C) and paste it
-into another conversation's entry.
+animated sticker.
 
 * The photo, once downloaded, takes its stand-in's place as the message is written again: the
   header (time, sender) stays, and nothing else in the conversation moves or changes.
 * The forwarded photo, downloaded already, shows at once, with no stand-in first.
 * The animated sticker moves; resized narrower than it, the window shows it still and shrunk.
-* What is pasted is the photo as shown, not its blurred stand-in.
 * A note added later ("image/png, but seems like ...") and a link to an HD form come later are in
   the message, after its links, and stay there when the message is written again.
 
-Since: the picture was written over the stand-in in place, and copying it gave the stand-in.
+Since: links, notes and pictures were inserted into the message where they went, each its own way.
+
+### P14. A picture's file, from its menu or dragged
+
+Send the group a photo, with "Download media automatically" off for the group, and another one
+with it on. Have a file manager and an image editor (GIMP, say) open.
+
+* The right button on either picture shows Pidgin's menu ("Save Image...", which saves the picture
+  as shown) with, after a separator, "Open File", "Save File..." and "Copy File".
+* "Save File..." on the photo not downloaded downloads it (`Fetching medium o ..., as asked`), then
+  asks where to save it, suggesting its name; the file saved is the one sent, byte for byte
+  (`cmp` with the one in the media directory).
+* "Copy File", then Paste in the file manager, copies the file there; pasted into the image editor,
+  it is the picture in its own size.
+* Dragging the picture to the file manager drops the file; to the image editor, the picture. The
+  one not downloaded is downloaded as the drag begins, and dropped when it is here.
+* A double click opens the picture once, not twice.
+* A file found not to be what its sender says (see P12), asked for from the menu, is not given at
+  first: the note next to its link says "not given: ask again to have it anyway".
+
+Since: saving, copying and dragging a picture gave the picture shown, not the file sent.
