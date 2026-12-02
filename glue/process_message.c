@@ -151,7 +151,8 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             gowhatsapp_media_fetched(gwamsg);
             break;
         case gowhatsapp_message_type_media_variant:
-            gowhatsapp_media_variant_added(gwamsg);
+            // one of an old message, as of before the account signed on, is said only where that message is shown
+            gowhatsapp_media_variant_added(gwamsg, gowhatsapp_message_is_old(gwamsg));
             break;
         case gowhatsapp_message_type_media_verdict:
             gowhatsapp_media_verdict(gwamsg);

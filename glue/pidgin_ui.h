@@ -58,13 +58,13 @@ gboolean gowhatsapp_pidgin_load_picture(PurpleConversation *conv, const char *pa
 // Writes a picture decoded here, and its animation if any, over the one shown with the image store's id; FALSE if there is none such
 gboolean gowhatsapp_pidgin_show_picture(PurpleConversation *conv, int image_id, struct _GdkPixbuf *still, struct _GdkPixbufAnimation *animation, const char *name);
 
-// What is asked of the picture shown with the image store's id calls back with data, which goes with the picture, or is destroyed at once if there is none
+// What is asked of the picture shown with the image store's id calls back with data, a string naming the picture, which goes with it, or is destroyed at once if there is none
 gboolean gowhatsapp_pidgin_picture_actions(PurpleConversation *conv, int image_id, const char *tooltip, gowhatsapp_picture_cb act, gpointer data, GDestroyNotify destroy);
 
 // A medium's file, as asked for: saved where the user picks, put on the clipboard, or given to the drag under way (NULL if it cannot be had)
 void gowhatsapp_pidgin_save_file(const char *path, const char *name);
 void gowhatsapp_pidgin_copy_file(const char *path, const char *mimetype);
-void gowhatsapp_pidgin_drag_file(const char *path, const char *mimetype);
+void gowhatsapp_pidgin_drag_file(const char *key, const char *path, const char *mimetype);
 
 // Marks a message just shown, from its picture (by the image store's id) or else its first link to the end, for writing it again
 gboolean gowhatsapp_pidgin_mark_message(PurpleConversation *conv, int image_id, const char *first_url, const char *mark_name);

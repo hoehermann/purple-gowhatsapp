@@ -104,6 +104,9 @@ extern gboolean process_message_bridge(gpointer data);
 // for checking if the account exists before trying to read settings from it
 extern int gowhatsapp_account_exists(PurpleAccount *account);
 
+// whether Pidgin's conversation window shows media, other forms of them included (see glue/pidgin_ui.c)
+extern gboolean gowhatsapp_pidgin_ui_available(void);
+
 // for releasing the memory of a message struct
 void gowhatsapp_free_message(gowhatsapp_message_t *gwamsg);
 

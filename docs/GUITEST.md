@@ -204,11 +204,11 @@ Since: pictures were shown as big as the window, and decoded in full however big
 Send the group, as documents, from the phone: a PNG picture renamed `photo.jpg`, a shell script
 renamed `notes.txt`, a program for Windows (any `.exe`), and a PDF renamed `report.exe`.
 
-* The PDF's link says, from the start, "said to be application/pdf, but named .exe".
-* Clicking the PNG's link downloads it, says "image/jpeg, but seems like image/png; not opened:
+* The PDF's link says, from the start, "named .exe, as programs are".
+* Clicking the PNG's link downloads it, says "seems to be image/png; not opened:
   click again to open it anyway" next to the link, and opens nothing; a second click opens it.
 * Clicking the script's link downloads it, and its link becomes the plain path of the file, with
-  "said to be text/plain, but a program (application/x-shellscript): not linked" next to it. Nothing
+  "really a program (application/x-shellscript)" next to it. Nothing
   is opened, then or later; the log has the path on a line of its own.
 * The program's link, clicked, gets "a program (application/x-msdownload): do not open programs from strangers";
   a second click opens it, as the desktop opens such files.
@@ -225,7 +225,7 @@ animated sticker.
   header (time, sender) stays, and nothing else in the conversation moves or changes.
 * The forwarded photo, downloaded already, shows at once, with no stand-in first.
 * The animated sticker moves; resized narrower than it, the window shows it still and shrunk.
-* A note added later ("image/png, but seems like ...") and a link to an HD form come later are in
+* A note added later ("seems to be ...") and a link to an HD form come later are in
   the message, after its links, and stay there when the message is written again.
 
 Since: links, notes and pictures were inserted into the message where they went, each its own way.

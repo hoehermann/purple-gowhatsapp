@@ -92,8 +92,7 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/identify.go
   ${CMAKE_SOURCE_DIR}/mark_windows.go
   ${CMAKE_SOURCE_DIR}/mark_darwin.go
-  ${CMAKE_SOURCE_DIR}/mark_linux.go
-  ${CMAKE_SOURCE_DIR}/mark_freebsd.go
+  ${CMAKE_SOURCE_DIR}/mark_xdg.go
   ${CMAKE_SOURCE_DIR}/mark_other.go
   ${CMAKE_SOURCE_DIR}/bridge.c
   ${CMAKE_SOURCE_DIR}/bridge.h

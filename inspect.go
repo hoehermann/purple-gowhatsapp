@@ -121,7 +121,7 @@ func inspect_program(inspected *inspection) {
 		return
 	}
 	inspected.findings = append(inspected.findings, finding{
-		note:        fmt.Sprintf("said to be %s, but a program (%s): not linked", mime_base(inspected.claimed), what),
+		note:        fmt.Sprintf("really a program (%s)", what),
 		withhold:    true,
 		unclickable: true,
 	})
@@ -132,18 +132,34 @@ func inspect_type(inspected *inspection) {
 	if is_program(inspected.detected) || is_generic(inspected.claimed) || inspected.detected == "" || same_type(inspected.claimed, inspected.detected) {
 		return
 	}
-	seems := "nothing recognised"
+	seems := "seems to be nothing recognised"
 	if !is_generic(inspected.detected) {
-		seems = inspected.detected
+		seems = "seems to be " + inspected.detected
 	}
 	inspected.findings = append(inspected.findings, finding{
-		note:        fmt.Sprintf("%s, but seems like %s", mime_base(inspected.claimed), seems),
+		note:        seems,
 		withhold:    true,
 		unclickable: mismatches_unclickable,
 	})
 }
 
+/*
+ * A file is of the type its sender says if what is found is that type, or a kind of it (a Word
+ * document said to be a ZIP archive), or if what is found is less than what is said, as when the
+ * contents show only a ZIP archive of a Word document, or only text of CSV: GIO looks into
+ * neither. That nothing could be told is never taken for a match. The aliases below are for where
+ * GIO cannot relate the two.
+ */
 func same_type(claimed string, detected string) bool {
+	claimed_base, detected_base := mime_base(claimed), mime_base(detected)
+	if is, _ := type_is_a(detected_base, claimed_base); is {
+		return true
+	}
+	if !is_generic(detected_base) {
+		if is, _ := type_is_a(claimed_base, detected_base); is {
+			return true
+		}
+	}
 	claimed_family, detected_family := media_family(claimed), media_family(detected)
 	switch {
 	case claimed_family == detected_family:
@@ -169,6 +185,9 @@ func inspect(path string, data []byte, claimed string) verdict {
 	return inspected.verdict()
 }
 
+// so many verdicts are remembered at most
+const inspected_files_max = 1009
+
 // files inspected already, by their path, so that a click on a big one does not read it again
 var inspected_files = struct {
 	sync.Mutex
@@ -190,6 +209,10 @@ func inspect_file(path string, claimed string) verdict {
 	}
 	result = inspect(path, nil, claimed)
 	inspected_files.Lock()
+	if len(inspected_files.verdicts) >= inspected_files_max {
+		// the most recent are what clicks ask for again: forgotten all at once, now and then
+		inspected_files.verdicts = map[string]verdict{}
+	}
 	inspected_files.verdicts[key] = result
 	inspected_files.Unlock()
 	return result
@@ -218,11 +241,14 @@ func name_note(extension string, claimed string) string {
 	if named == "" || is_generic(claimed) || same_type(claimed, named) || same_type(named, claimed) {
 		return ""
 	}
-	if is_generic(named) {
-		// such as a program, as mime.types may have it
-		return fmt.Sprintf("said to be %s, but named %s", mime_base(claimed), filepath.Base(extension))
+	// what is said of the file is next to its link already
+	if is_program(named) {
+		return fmt.Sprintf("named %s, as programs are", filepath.Base(extension))
 	}
-	return fmt.Sprintf("said to be %s, but named %s, as %s is", mime_base(claimed), filepath.Base(extension), named)
+	if is_generic(named) {
+		return fmt.Sprintf("named %s", filepath.Base(extension))
+	}
+	return fmt.Sprintf("named %s, as %s is", filepath.Base(extension), named)
 }
 
 /*
@@ -233,13 +259,13 @@ func name_note(extension string, claimed string) string {
  * What is found then cannot be trusted to be so (the file is not checked yet), only reported.
  */
 type inspecting_file struct {
-	inner      whatsmeow.File
-	key, iv    []byte // nil for a file not encrypted
-	decrypter  cipher.BlockMode
-	pending    []byte // encrypted, not a whole block
-	start      []byte // decrypted
-	done       bool   // inspected, or downloaded already
-	on_start   func([]byte)
+	inner     whatsmeow.File
+	key, iv   []byte // nil for a file not encrypted
+	decrypter cipher.BlockMode
+	pending   []byte // encrypted, not a whole block
+	start     []byte // decrypted
+	done      bool   // inspected, or downloaded already
+	on_start  func([]byte)
 }
 
 func new_inspecting_file(inner whatsmeow.File, media_key []byte, media_type whatsmeow.MediaType, on_start func([]byte)) *inspecting_file {

@@ -160,6 +160,11 @@ func gowhatsapp_go_fetch_media(account *PurpleAccount, who *C.char, id *C.char, 
 	handler.fetch_media(chat, message_id, variant_key, C.GoString(local_file_path), C.GoString(sha256_hex))
 }
 
+// pidgin_shows_media tells whether the front-end shows other forms of a medium as links to its message
+func pidgin_shows_media() bool {
+	return C.gowhatsapp_pidgin_ui_available() != 0
+}
+
 //export gowhatsapp_go_media_path
 func gowhatsapp_go_media_path(account *PurpleAccount, who *C.char, id *C.char, local_file_path *C.char) {
 	if handler, ok := handlers[account]; ok {
@@ -564,9 +569,10 @@ func purple_media_cover(account *PurpleAccount, remoteJid string, id string, pix
 /*
  * Tells purple of another form a message's medium can be had in, which came later.
  */
-func purple_media_variant(account *PurpleAccount, remoteJid string, id string, variant media_variant) {
+func purple_media_variant(account *PurpleAccount, remoteJid string, id string, variant media_variant, timestamp time.Time) {
 	cmessage := C.struct_gowhatsapp_message{
 		account:   account,
+		timestamp: C.time_t(timestamp.Unix()),
 		msgtype:   C.char(C.gowhatsapp_message_type_media_variant),
 		remoteJid: C.CString(remoteJid),
 		messageId: C.CString(id),

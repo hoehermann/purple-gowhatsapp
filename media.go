@@ -103,11 +103,21 @@ func (handler *Handler) fetch_cover(chat string, id string) ([]byte, int, int, e
 		// not encrypted, as whatsmeow tells it
 		media_key, enc_sha256 = nil, nil
 	}
-	data, err := handler.client.DownloadMediaWithPath(context.TODO(), cover.direct_path, enc_sha256, cover.sha256, media_key, cover.media_type, cover.mms_type, false)
+	// downloaded to a file, not into memory, whatever its size: only its header is read before its size is known
+	file, err := os.CreateTemp("", "gowhatsapp-cover-*")
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return thumbnail_pixels(data)
+	defer os.Remove(file.Name())
+	defer file.Close()
+	err = handler.client.DownloadMediaWithPathToFile(context.TODO(), cover.direct_path, enc_sha256, cover.sha256, media_key, cover.media_type, cover.mms_type, false, file)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, 0, err
+	}
+	return thumbnail_pixels_from(file)
 }
 
 type media_entry struct {
@@ -141,8 +151,8 @@ func (store *media_store) put(chat string, id string, entry *media_entry) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	if store.entries == nil {
+		// fetches begun before, as of a link from the log, are not forgotten
 		store.entries = make(map[string]*media_entry)
-		store.fetching = make(map[string]bool)
 	}
 	key := media_entry_key(chat, id)
 	if _, ok := store.entries[key]; !ok {
@@ -170,27 +180,18 @@ func (store *media_store) set_path(chat string, id string, path string) {
 	}
 }
 
-func (store *media_store) path(chat string, id string) string {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	if entry := store.entries[media_entry_key(chat, id)]; entry != nil {
-		return entry.local_path
-	}
-	return ""
-}
-
-// variant gives a copy of one of the message's variants, as fetches run while others are added
-func (store *media_store) variant(chat string, id string, key string) (media_variant, bool) {
+// variant gives a copy of one of the message's variants, as fetches run while others are added, and where the medium is saved
+func (store *media_store) variant(chat string, id string, key string) (media_variant, string, bool) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	if entry := store.entries[media_entry_key(chat, id)]; entry != nil {
 		for _, variant := range entry.variants {
 			if variant.key == key {
-				return variant, true
+				return variant, entry.local_path, true
 			}
 		}
 	}
-	return media_variant{}, false
+	return media_variant{}, "", false
 }
 
 // add_variant adds a form the message's medium came in later; false if the message is not known, or not the sender's
@@ -343,6 +344,10 @@ func (index *media_index) add(sha256_hex string, length uint64, path string) {
 
 // file_has_hash tells whether the file at path is the one with this hash already
 func file_has_hash(path string, sha256_hex string, length uint64) bool {
+	// a named pipe, or a device, opened would wait for whoever writes to it
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -509,13 +514,19 @@ func video_variants(vm *waE2E.VideoMessage) []media_variant {
 	return variants
 }
 
-// path_for_variant puts what tells a video's other encodings apart into its file name
+// path_for_variant puts what tells a medium's other forms apart into its file name, with the extension of
+// the form's own type, where that is not the medium's
 func path_for_variant(path string, variant media_variant) string {
 	if variant.extension == "" {
+		// the medium's own file, named as its sender says
 		return path
 	}
 	extension := filepath.Ext(path)
-	return strings.TrimSuffix(path, extension) + variant.extension + extension
+	own := extension
+	if named := mime_base(mime.TypeByExtension(extension)); variant.mimetype != "" && named != "" && !same_type(variant.mimetype, named) {
+		own = extension_from_mimetype(&variant.mimetype)
+	}
+	return strings.TrimSuffix(path, extension) + variant.extension + own
 }
 
 /*
@@ -537,12 +548,12 @@ func (handler *Handler) fetch_media(chat string, id string, variant_key string, 
 			return
 		}
 		// the type its sender said, as read with the variant: not looked up again, as it may be forgotten meanwhile
-		path, claimed, fresh, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
+		path, claimed, _, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
 		var found verdict
 		if err == nil && path != "" {
+			// a file here before is given when asked once more, the finding said for this message
+			// (see media.c), or without it where the message is not known, as after a restart
 			found = inspect_file(path, claimed)
-			// a file here before is opened when asked, whatever was found: it was said then
-			found.withhold = found.withhold && fresh
 		}
 		purple_media_fetched(handler.account, chat, id, variant_key, path, found, err)
 	}()
@@ -554,6 +565,8 @@ func media_family(mimetype string) string {
 	switch {
 	case base == "image/jpg":
 		return "image/jpeg"
+	case base == "text/rtf" || base == "application/rtf":
+		return "application/rtf"
 	case base == "text/x-vcard" || base == "text/directory":
 		return "text/vcard"
 	case base == "application/msword" || base == "application/vnd.ms-excel" || base == "application/vnd.ms-powerpoint" ||
@@ -606,10 +619,19 @@ const max_thumbnail_side = 1021
  * no decoder in C sees what the sender's app made.
  */
 func thumbnail_pixels(data []byte) ([]byte, int, int, error) {
-	if !is_thumbnail(data) {
+	return thumbnail_pixels_from(bytes.NewReader(data))
+}
+
+func thumbnail_pixels_from(file io.ReadSeeker) ([]byte, int, int, error) {
+	start := make([]byte, 512) // as much as http.DetectContentType looks at
+	n, _ := io.ReadFull(file, start)
+	if !is_thumbnail(start[:n]) {
 		return nil, 0, 0, errors.New("The thumbnail is not a picture.")
 	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, 0, err
+	}
+	config, format, err := image.DecodeConfig(file)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -617,7 +639,10 @@ func thumbnail_pixels(data []byte) ([]byte, int, int, error) {
 		config.Width > max_thumbnail_side || config.Height > max_thumbnail_side {
 		return nil, 0, 0, fmt.Errorf("A thumbnail of %d×%d in %s is not shown.", config.Width, config.Height, format)
 	}
-	picture, _, err := image.Decode(bytes.NewReader(data))
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, 0, err
+	}
+	picture, _, err := image.Decode(file)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -638,7 +663,7 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		}
 		return "", "", false, errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
 	}
-	found, ok := handler.media.variant(chat, id, variant_key)
+	found, stored_path, ok := handler.media.variant(chat, id, variant_key)
 	if !ok {
 		return "", "", false, fmt.Errorf("This message has no medium %q.", variant_key)
 	}
@@ -648,7 +673,8 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		return path, variant.mimetype, false, nil
 	}
 	if local_path == "" {
-		local_path = handler.media.path(chat, id)
+		// as it was when the variant was read: the entry may be forgotten meanwhile
+		local_path = stored_path
 	}
 	if local_path == "" {
 		return "", "", false, errors.New("No place to save the file was given.")
@@ -768,7 +794,7 @@ func associated_medium(child *waE2E.Message, key string, id string) *media_varia
  * whose earlier message carries none, or one come before it, or one from another sender, is shown
  * as a message of its own.
  */
-func (handler *Handler) handle_associated_media(message *waE2E.Message, child *waE2E.Message, chat string, sender string, id string) bool {
+func (handler *Handler) handle_associated_media(message *waE2E.Message, child *waE2E.Message, chat string, sender string, id string, timestamp time.Time) bool {
 	association := child.GetMessageContextInfo().GetMessageAssociation()
 	if association == nil {
 		association = message.GetMessageContextInfo().GetMessageAssociation()
@@ -783,6 +809,6 @@ func (handler *Handler) handle_associated_media(message *waE2E.Message, child *w
 		handler.log.Infof("Message %s, of association %v to %s, is shown on its own.", id, association.GetAssociationType(), parent)
 		return false
 	}
-	purple_media_variant(handler.account, chat, parent, *variant)
+	purple_media_variant(handler.account, chat, parent, *variant, timestamp)
 	return true
 }
