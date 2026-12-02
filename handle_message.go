@@ -180,6 +180,11 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		handler.log.Infof("Ignoring SenderKeyDistributionMessage.")
 		return
 	}
+	if child := message.GetAssociatedChildMessage().GetMessage(); child != nil {
+		// another form of a medium sent before, such as a photo in HD
+		handler.handle_associated_media(message, child, info.MessageSource.Chat.ToNonAD().String())
+		return
+	}
 	isEdit := false
 	{
 		if pm := message.GetProtocolMessage(); pm != nil {

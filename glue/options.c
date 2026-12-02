@@ -144,6 +144,13 @@ gowhatsapp_add_account_options(GList *account_options)
     }
 
     option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
+        "Download media automatically (each conversation can override it)",
+        GOWHATSAPP_DOWNLOAD_MEDIA_OPTION,
+        TRUE
+        );
+    account_options = g_list_append(account_options, option);
+
+    option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
         "Discard old messages",
         GOWHATSAPP_DISCARD_OLD_MESSAGES_OPTION,
         FALSE

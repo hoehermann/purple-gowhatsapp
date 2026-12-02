@@ -74,6 +74,14 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 		data_type    C.int                         = C.gowhatsapp_attachment_type_none
 		downloadable whatsmeow.DownloadableMessage = nil
 		mimetype                                   = ""
+		// what is shown while the medium itself is not here
+		width     uint32                          = 0
+		height    uint32                          = 0
+		thumbnail []byte                          = nil
+		bigger    whatsmeow.DownloadableThumbnail = nil
+		variants  []media_variant                 = nil
+		kind                                      = ""
+		paired                                    = waE2E.ContextInfo_NOT_PAIRED_MEDIA
 	)
 	{
 		im := message.GetImageMessage()
@@ -85,6 +93,15 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			mimetype = im.GetMimetype()
 			length = im.GetFileLength()
 			caption = im.GetCaption()
+			width, height, thumbnail = im.GetWidth(), im.GetHeight(), im.GetJPEGThumbnail()
+			kind = "IMG"
+			what := "Photo"
+			if hd_follows(im.GetContextInfo()) {
+				what = standard_quality
+			}
+			variants = []media_variant{{key: media_variant_original, label: describe(what, width, height, 0, "", length)}}
+			variants = append(variants, hd_announced(im.GetContextInfo())...)
+			paired = im.GetContextInfo().GetPairedMediaType()
 		}
 	}
 	{
@@ -97,6 +114,14 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			mimetype = vm.GetMimetype()
 			length = vm.GetFileLength()
 			caption = vm.GetCaption()
+			width, height, thumbnail = vm.GetWidth(), vm.GetHeight(), vm.GetJPEGThumbnail()
+			if vm.GetThumbnailDirectPath() != "" {
+				bigger = vm
+			}
+			kind = "VID"
+			variants = video_variants(vm)
+			variants = append(variants, hd_announced(vm.GetContextInfo())...)
+			paired = vm.GetContextInfo().GetPairedMediaType()
 		}
 	}
 	{
@@ -109,6 +134,12 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			mimetype = ptv.GetMimetype()
 			length = ptv.GetFileLength()
 			caption = ptv.GetCaption()
+			width, height, thumbnail = ptv.GetWidth(), ptv.GetHeight(), ptv.GetJPEGThumbnail()
+			if ptv.GetThumbnailDirectPath() != "" {
+				bigger = ptv
+			}
+			kind = "PTV"
+			variants = video_variants(ptv)
 		}
 	}
 	{
@@ -120,6 +151,13 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			data_type = C.gowhatsapp_attachment_type_audio
 			mimetype = am.GetMimetype()
 			length = am.GetFileLength()
+			what := "Audio"
+			kind = "AUD"
+			if am.GetPTT() {
+				what = "Voice message"
+				kind = "PTT"
+			}
+			variants = []media_variant{{key: media_variant_original, label: describe(what, 0, 0, am.GetSeconds(), "", length)}}
 		}
 	}
 	{
@@ -131,6 +169,9 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			data_type = C.gowhatsapp_attachment_type_sticker
 			mimetype = sm.GetMimetype()
 			length = sm.GetFileLength()
+			width, height, thumbnail = sm.GetWidth(), sm.GetHeight(), sm.GetPngThumbnail()
+			kind = "STK"
+			variants = []media_variant{{key: media_variant_original, label: describe("Sticker", width, height, 0, "", length)}}
 		}
 	}
 	{
@@ -156,13 +197,34 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			mimetype = dm.GetMimetype()
 			length = dm.GetFileLength()
 			caption = dm.GetCaption()
+			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, 0, 0, 0, "", length)}}
 		}
 	}
 	if data_type != C.gowhatsapp_attachment_type_none {
-		caption = escape_text(caption)
+		if paired != waE2E.ContextInfo_NOT_PAIRED_MEDIA {
+			handler.log.Infof("Medium of message %s is paired: %v", id, paired)
+		}
+		if filename == "" {
+			filename = media_file_name(kind, caption, id, timestamp)
+		}
+		for i := range variants {
+			if variants[i].key == media_variant_original {
+				variants[i].sha256 = downloadable.GetFileSHA256()
+				variants[i].length = length
+			}
+		}
 		chat := source.Chat.ToNonAD().String()
 		sender := source.Sender.ToNonAD().String()
-		purple_handle_attachment(handler.account, chat, source.IsGroup, sender, caption, id, timestamp, data_type, filename, extension, mimetype, hash, length, downloadable)
+		handler.media.put(chat, id, &media_entry{
+			media_key:  downloadable.GetMediaKey(),
+			media_type: whatsmeow.GetMediaType(downloadable),
+			original:   downloadable,
+			thumbnail:  bigger,
+			variants:   variants,
+		})
+		caption = escape_text(caption)
+		purple_handle_attachment(handler.account, chat, source.IsGroup, sender, caption, id, timestamp, data_type, filename, extension, mimetype, hash, length, downloadable,
+			width, height, thumbnail, bigger != nil, variants)
 	}
 }
 
@@ -191,14 +253,19 @@ func (handler *Handler) download_attachment(local_file_path string, message what
 	if err != nil {
 		return err
 	}
-	var destination whatsmeow.File = file
-	if !fallocate_supported(file) {
-		destination = unpreallocated_file{file}
-	}
-	err = handler.client.DownloadToFile(context.TODO(), message, destination)
+	err = handler.download_attachment_to(file, message)
 	close_err := file.Close()
 	if err != nil {
 		return err
 	}
 	return close_err
+}
+
+// download_attachment_to writes the attachment into a file opened for it, which the caller closes
+func (handler *Handler) download_attachment_to(file *os.File, message whatsmeow.DownloadableMessage) error {
+	var destination whatsmeow.File = file
+	if !fallocate_supported(file) {
+		destination = unpreallocated_file{file}
+	}
+	return handler.client.DownloadToFile(context.TODO(), message, destination)
 }

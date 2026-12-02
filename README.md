@@ -12,6 +12,7 @@ Standard features:
 * Receiving messages, sending messages.
 * Receiving files (image, video and note, audio and voice, document, sticker).
 * Received images are displayed in the conversation window (optional).
+* In Pidgin, media are shown at once, as stand-ins, then downloaded in the background or when clicked. Videos and files are links that download and open them.
 * Sending JPEG images as image messages.
 * Sending WebP images as stickers.
 * Sending opus audio files as voice messages.

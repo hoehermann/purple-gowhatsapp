@@ -26,6 +26,8 @@
     MESSAGE_TYPE(attachment) \
     MESSAGE_TYPE(profile_picture) \
     MESSAGE_TYPE(group) \
+    MESSAGE_TYPE(media) \
+    MESSAGE_TYPE(media_variant) \
     MESSAGE_TYPE(max) \
 
 #define GENERATE_MESSAGE_ENUM(ENUM) gowhatsapp_message_type_##ENUM,
@@ -77,6 +79,10 @@ struct gowhatsapp_message {
     char *hash_hex;
     uint64_t filesize;
     uintptr_t download_handle; // a reference to the structure needed for the actual download
+    uint32_t width; /// of a picture or video, as sent
+    uint32_t height;
+    char hasThumbnail; /// a video has a bigger thumbnail than the one in blob, to be downloaded
+    char **variants; /// the forms a medium can be downloaded in, each "key<TAB>description<TAB>sha256"
 };
 typedef struct gowhatsapp_message gowhatsapp_message_t;
 

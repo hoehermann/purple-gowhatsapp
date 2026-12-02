@@ -20,10 +20,25 @@ add_library(${TARGET_NAME} SHARED
     "pixbuf.c"
     "pixbuf.h"
     "commands.c"
+    "media.c"
+    "pidgin_ui.c"
+    "pidgin_ui.h"
 )
 add_dependencies(${TARGET_NAME} libwhatsmeow)
 
 target_compile_definitions(${TARGET_NAME} PRIVATE PLUGIN_VERSION=${VERSION})
+
+# Pidgin's headers, for writing pictures over their stand-ins in its conversation window.
+# Pidgin and GTK are not linked against: their functions are looked up at run time.
+if (${PKG_CONFIG_FOUND})
+    pkg_check_modules(PIDGIN pidgin)
+endif()
+if (PIDGIN_FOUND)
+    target_compile_definitions(${TARGET_NAME} PRIVATE GOWHATSAPP_PIDGIN_UI)
+    target_include_directories(${TARGET_NAME} PRIVATE ${PIDGIN_INCLUDE_DIRS})
+else()
+    message(STATUS "Pidgin's headers not found: media are shown as before.")
+endif()
 target_include_directories(${TARGET_NAME} PRIVATE ${GO_WHATSAPP_INCLUDE_DIRS} ${PURPLE_INCLUDE_DIRS} ${PIXBUF_INCLUDE_DIRS} ${OPUSFILE_INCLUDE_DIRS})
 target_link_directories(${TARGET_NAME} PRIVATE ${PURPLE_LIBRARY_DIRS} ${GMODULE_LIBRARY_DIRS} ${PIXBUF_LIBRARY_DIRS})
 target_link_libraries(${TARGET_NAME} PRIVATE ${GO_WHATSAPP_LIBRARIES} ${PURPLE_LIBRARIES} ${GMODULE_LIBRARIES} ${PIXBUF_LIBRARIES} ${OPUSFILE_LINK_LIBRARIES})

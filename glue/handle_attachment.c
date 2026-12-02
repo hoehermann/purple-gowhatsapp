@@ -2,6 +2,7 @@
 #include "libwhatsmeow.h"
 #include "constants.h"
 #include "pixbuf.h"
+#include "pidgin_ui.h"
 #include "glib/gstdio.h"
 #ifdef WIN32
 #include <io.h> // for close
@@ -186,7 +187,8 @@ char * gowhatsapp_attachment_fill_template(const char *template, time_t timestam
         {"$sender", sender},
         {"$name", buddy_alias},
         {"$title", chat_alias},
-        {"$messageid", messageid},
+        // the id is chosen by the sender's app: one that would climb out of the directory is not used
+        {"$messageid", gowhatsapp_alias_fits_path(messageid) ? messageid : "_"},
         {"$extension", extension},
         {"$filename", filename},
     };
@@ -241,7 +243,11 @@ gboolean gowhatsapp_alias_fits_path(const char *alias) {
         !purple_strequal(alias, ".") && !purple_strequal(alias, "..");
 }
 
-void download_to_templated_destination(gowhatsapp_message_t *gwamsg, const char *local_path_template) {
+/*
+ * The names the file-naming template uses for the chat and the sender: their aliases where they are fit for a path.
+ * Also whether we sent the file ourselves (from another device).
+ */
+void gowhatsapp_attachment_aliases(gowhatsapp_message_t *gwamsg, const char **chat_alias_out, const char **buddy_alias_out, PurpleMessageFlags *flags_out) {
     const char *chat_alias = gwamsg->remoteJid;
     const char *buddy_alias = gwamsg->senderJid;
     PurpleBuddy *buddy = purple_blist_find_buddy(gwamsg->account, gwamsg->senderJid);
@@ -270,6 +276,16 @@ void download_to_templated_destination(gowhatsapp_message_t *gwamsg, const char 
         // we actually sent this file (from a different device)
         flags = PURPLE_MESSAGE_SEND | PURPLE_MESSAGE_REMOTE_SEND;
     }
+    *chat_alias_out = chat_alias;
+    *buddy_alias_out = buddy_alias;
+    *flags_out = flags;
+}
+
+void download_to_templated_destination(gowhatsapp_message_t *gwamsg, const char *local_path_template) {
+    const char *chat_alias = NULL;
+    const char *buddy_alias = NULL;
+    PurpleMessageFlags flags = 0;
+    gowhatsapp_attachment_aliases(gwamsg, &chat_alias, &buddy_alias, &flags);
     char *local_path = gowhatsapp_attachment_fill_template(local_path_template, gwamsg->timestamp, gwamsg->hash_hex, gwamsg->filename, gwamsg->extension, gwamsg->remoteJid, gwamsg->senderJid, chat_alias, buddy_alias, gwamsg->messageId, flags);
     char *error = gowhatsapp_go_download_attachment(gwamsg->account, local_path, gwamsg->download_handle);
     gowhatsapp_go_delete_handle(gwamsg->download_handle);
@@ -324,6 +340,12 @@ static void download_to_temporary_directory(gowhatsapp_message_t *gwamsg) {
 }
 
 void gowhatsapp_handle_attachment(gowhatsapp_message_t *gwamsg) {
+    if (gowhatsapp_pidgin_ui_available()) {
+        gowhatsapp_show_media(gwamsg);
+        return;
+    }
+    g_free(gwamsg->blob); // the thumbnail is of no use here
+    gwamsg->blob = NULL;
     gboolean inline_only = purple_strequal(purple_account_get_string(gwamsg->account, GOWHATSAPP_HANDLE_IMAGES_OPTION, GOWHATSAPP_HANDLE_IMAGES_CHOICE_BOTH), GOWHATSAPP_HANDLE_IMAGES_CHOICE_INLINE);
     inline_only &= gowhatsapp_attachment_is_inline_image(gwamsg); // only inline images which can be loaded
     if (inline_only) {

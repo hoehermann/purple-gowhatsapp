@@ -40,6 +40,19 @@
 
   Note: Attachment download behaviour is influenced by the `attachment-path-template` setting.
 
+  In Pidgin, media are shown as described under `download-media-automatically`, where `inline` and `both` both mean that photos and stickers are shown, and `xfer` that they are linked to, as any other file is.
+
+* `download-media-automatically` bool\
+  Pidgin only. If set to true (default), photos, stickers and the bigger covers of videos are downloaded as their messages come. Each contact or group chat can override this from its menu in the buddy list (also found in the conversation window): "Download media automatically" or "Stop downloading media automatically".
+
+  In Pidgin, a message with a photo, a sticker or a video is shown at once, its picture as a stand-in: the low-quality thumbnail the message carries, else a grey box. The picture itself takes the stand-in's place when it has been downloaded, at once if media are downloaded automatically, else when the stand-in is clicked. A downloaded picture opens in the desktop's viewer when clicked.
+
+  Videos, recordings and documents get links, one for each form they can be had in: a video sent in HD has its original and the one in standard quality, and WhatsApp may have encoded it in others too. Clicking a link (or a video's cover) downloads the file, unless it is here already, and opens it with the desktop's program for it. Nothing asks where to save it: files go where `attachment-path-template` says, else to `$purple/whatsapp-media/$title/$filename$extension`. A file downloaded once is found again by its hash, listed in `whatsmeow-media.index` in the purple directory, and not downloaded twice.
+
+  The links (`whatsmeow://...`) are handled by the plug-in. They also work in the conversation log, after Pidgin restarts, for files downloaded before. The media of a message are remembered while Pidgin runs, for the most recent messages; older ones can no longer be downloaded.
+
+  Other front-ends get media as described under `attachment-path-template`.
+
 * `group-is-file-origin` bool  
   It set to true (default), when a file is posted into a group chat, that chat will be the origin of the file. If set to false, the file will originate from the group chat *participant*. At time of writing, Bitlbee wants this to be false.  
   Note: File transfers for group chats are supported since libpurple 2.14.0.
@@ -60,7 +73,7 @@
 	* `$title`: The human readable title of the group chat what was posted to. Local alias supplied by the buddy list takes precedence over the title supplied by the server.
 	* `$messageid`: The ID of the message.
 	* `$hash`: The file's SHA256 (useful for avoiding clashes and for de-duplication, not set for profile pictures).
-	* `$filename`: The sender-supplied file-name (only for Document messages and profile pictures, otherwise empty). Does not contain the extension.
+	* `$filename`: The sender-supplied file-name of a document. A photo, video, sticker or recording has none: it is named after the first words of its caption and the date, else as the phone names it, such as `IMG-20261130-3A8ED0B85CB1A30224BF`. Does not contain the extension.
 	* `$extension`: A file-name extension fitting the mime-type. Includes the dot.
 
   Example: `/var/run/purple/$remote/$filename$hash$extension`
