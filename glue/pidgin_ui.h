@@ -3,6 +3,7 @@
 #include <purple.h>
 
 struct _GdkPixbuf; // GdkPixbuf, without needing its headers here
+struct _GdkPixbufAnimation;
 
 /*
  * What only Pidgin's conversation window can do: write a picture over the stand-in shown for it,
@@ -31,6 +32,12 @@ gboolean gowhatsapp_pidgin_ui_available(void);
 // tall, three times as wide), which its file says it is, is not decoded at all, however big the window:
 // gdk-pixbuf decodes all but JPEG in full before shrinking it
 #define GOWHATSAPP_PICTURE_SHRINK_MAX 17
+// a picture's file is given to its loader so much at a time, an animation's frames counted after each
+#define GOWHATSAPP_PICTURE_CHUNK (64 * 1024)
+// an animation (GIF or WebP, as gdk-pixbuf has them) is shown only from a file no bigger than this
+// (WhatsApp's own stickers are no bigger than 500 kB), and with no more frames than this
+#define GOWHATSAPP_ANIMATION_BYTES_MAX (1024 * 1024)
+#define GOWHATSAPP_ANIMATION_FRAMES_MAX 1009
 
 // The biggest a picture is shown in this conversation
 void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int *height);
@@ -38,21 +45,20 @@ void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int 
 // Shrinks a size to fit the limits, keeping its shape; one within them is left as it is
 void gowhatsapp_fit_size(int *width, int *height, int max_width, int max_height);
 
-// Writes the picture in the file, in the size it is shown in, over the one shown with the image store's id; FALSE if there is none such or the file is no picture
-gboolean gowhatsapp_pidgin_replace_picture(PurpleConversation *conv, int image_id, const char *path, const char *name);
+// Decodes the picture in the file with the loader of the type given only, in the size it is shown in; FALSE if it is no such picture, or too big
+gboolean gowhatsapp_pidgin_load_picture(PurpleConversation *conv, const char *path, const char *mimetype, struct _GdkPixbuf **still, struct _GdkPixbufAnimation **animation);
 
-// The same for a picture decoded already, shrunk to the limits
-gboolean gowhatsapp_pidgin_replace_picture_pixbuf(PurpleConversation *conv, int image_id, struct _GdkPixbuf *pixbuf, const char *name);
+// Writes an animation, with its first frame, over the picture shown with the image store's id; FALSE if there is none such
+gboolean gowhatsapp_pidgin_show_animation(PurpleConversation *conv, int image_id, struct _GdkPixbuf *still, struct _GdkPixbufAnimation *animation, const char *name);
 
 // A left click on the picture shown with the image store's id calls back with data, which goes with the picture, or is destroyed at once if there is none
 gboolean gowhatsapp_pidgin_picture_on_click(PurpleConversation *conv, int image_id, const char *tooltip, gowhatsapp_picture_clicked_cb clicked, gpointer data, GDestroyNotify destroy);
 
-// Inserts html after the picture shown with the image store's id and so many lines below it, between marks of the name given, for replacing it later
-gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, int lines, const char *html, const char *mark_name);
+// Marks a message just shown, from its picture (by the image store's id) or else its first link to the end, for writing it again
+gboolean gowhatsapp_pidgin_mark_message(PurpleConversation *conv, int image_id, const char *first_url, const char *mark_name);
 
-// Inserts html right after what was inserted between the marks of the first name, between marks of the second
-gboolean gowhatsapp_pidgin_insert_after_marked(PurpleConversation *conv, const char *after_mark_name, const char *html, const char *mark_name);
-
+// Writes the message marked again, as the html says
+gboolean gowhatsapp_pidgin_replace_message(PurpleConversation *conv, const char *mark_name, const char *html);
 
 // Changes the tooltip set by gowhatsapp_pidgin_picture_on_click
 void gowhatsapp_pidgin_picture_set_tooltip(PurpleConversation *conv, int image_id, const char *tooltip);

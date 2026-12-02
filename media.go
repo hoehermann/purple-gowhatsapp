@@ -60,6 +60,8 @@ type media_variant struct {
 	downloadable whatsmeow.DownloadableMessage
 	// what its sender says it is
 	mimetype string
+	// how its name does not fit that, said before it is downloaded
+	note string
 }
 
 /*
@@ -535,20 +537,16 @@ func (handler *Handler) fetch_media(chat string, id string, variant_key string, 
 			return
 		}
 		// the type its sender said, as read with the variant: not looked up again, as it may be forgotten meanwhile
-		path, claimed, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
-		warning := ""
+		path, claimed, fresh, err := handler.fetch_media_now(chat, id, variant_key, local_path, sha256_hex)
+		var found verdict
 		if err == nil && path != "" {
-			warning = type_mismatch(path, claimed)
+			found = inspect_file(path, claimed)
+			// a file here before is opened when asked, whatever was found: it was said then
+			found.withhold = found.withhold && fresh
 		}
-		purple_media_fetched(handler.account, chat, id, variant_key, path, warning, err)
+		purple_media_fetched(handler.account, chat, id, variant_key, path, found, err)
 	}()
 }
-
-/*
- * What a medium is, its sender's app says: WhatsApp's servers never see it unencrypted.
- * A file whose start Go recognises as something else is neither shown nor opened.
- * One Go does not recognise is taken to be what its sender says.
- */
 
 // media_family names the kind of a MIME type, so that types meaning the same compare equal
 func media_family(mimetype string) string {
@@ -556,6 +554,25 @@ func media_family(mimetype string) string {
 	switch {
 	case base == "image/jpg":
 		return "image/jpeg"
+	case base == "text/x-vcard" || base == "text/directory":
+		return "text/vcard"
+	case base == "application/msword" || base == "application/vnd.ms-excel" || base == "application/vnd.ms-powerpoint" ||
+		base == "application/vnd.ms-outlook" || base == "application/x-ole-storage" || base == "application/cdfv2":
+		// documents of old office suites
+		return "ole"
+	case strings.HasSuffix(base, "+ogg"):
+		// as shared-mime-info names Ogg files by what they hold: audio/x-opus+ogg, audio/x-vorbis+ogg
+		return "ogg"
+	case base == "audio/vnd.wave":
+		return "wav"
+	case base == "video/x-matroska" || base == "video/matroska" || base == "application/x-matroska" || base == "audio/x-matroska":
+		return "matroska"
+	case base == "image/x-icon" || base == "image/vnd.microsoft.icon":
+		return "image/x-icon"
+	case base == "text/html" || base == "application/xhtml+xml":
+		return "text/html"
+	case base == "text/xml" || base == "application/xml" || strings.HasSuffix(base, "+xml"):
+		return "xml"
 	case base == "audio/mp4" || base == "audio/x-m4a" || base == "audio/m4a" || base == "video/mp4":
 		return "mp4"
 	case base == "audio/ogg" || base == "video/ogg" || base == "application/ogg" || base == "audio/opus":
@@ -565,49 +582,12 @@ func media_family(mimetype string) string {
 	case base == "audio/wav" || base == "audio/wave" || base == "audio/x-wav":
 		return "wav"
 	case base == "application/zip" || base == "application/x-zip-compressed" || strings.HasSuffix(base, "+zip") ||
-		strings.Contains(base, "openxmlformats") || strings.Contains(base, "opendocument") || strings.Contains(base, "epub"):
+		strings.Contains(base, "openxmlformats") || strings.Contains(base, "opendocument") || strings.Contains(base, "epub") ||
+		base == "application/java-archive" || base == "application/x-java-archive" || base == "application/vnd.android.package-archive":
 		// documents of office suites and e-books are ZIP archives
 		return "zip"
 	}
 	return base
-}
-
-// the families http.DetectContentType recognises: a file said to be one of them must be found to be it
-var detected_families = map[string]bool{
-	"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true, "image/bmp": true,
-	// not audio/mpeg: Go recognises an MP3 by an ID3 tag only, which many have not
-	"application/pdf": true, "mp4": true, "webm": true, "ogg": true, "wav": true,
-	"zip": true, "application/x-gzip": true, "application/x-rar-compressed": true, "video/avi": true,
-}
-
-// type_mismatch says how the file is not what its sender says; empty if it is, or if Go cannot tell
-func type_mismatch(path string, claimed string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return err.Error()
-	}
-	head := make([]byte, 512)
-	n, _ := io.ReadFull(file, head)
-	file.Close()
-	detected_type := http.DetectContentType(head[:n])
-	detected := media_family(detected_type)
-	expected := media_family(claimed)
-	switch {
-	case expected == "" || expected == "application/octet-stream" || expected == "binary/octet-stream" || expected == detected:
-		// its sender does not say what it is
-		return ""
-	case detected == "application/octet-stream":
-		if !detected_families[expected] {
-			return ""
-		}
-		return fmt.Sprintf("Its sender says it is %s, but it is not.", claimed)
-	case detected == "text/plain" && !detected_families[expected]:
-		return ""
-	case (detected == "zip" || detected == "text/xml") && !detected_families[expected]:
-		// containers many other types are made in: no proof of a mismatch
-		return ""
-	}
-	return fmt.Sprintf("Its sender says it is %s, but it is %s.", claimed, strings.SplitN(detected_type, ";", 2)[0])
 }
 
 // is_thumbnail tells whether a thumbnail is in a format Go's standard library decodes: JPEG, as
@@ -647,37 +627,44 @@ func thumbnail_pixels(data []byte) ([]byte, int, int, error) {
 	return pixels.Pix, bounds.Dx(), bounds.Dy(), nil
 }
 
-func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, string, error) {
+// fetch_media_now gives the file's path, the type its sender says, and whether it was downloaded just now
+func (handler *Handler) fetch_media_now(chat string, id string, variant_key string, local_path string, sha256_hex string) (string, string, bool, error) {
 	entry := handler.media.get(chat, id)
 	if entry == nil {
 		if path := downloaded_media.find(sha256_hex, 0); path != "" {
 			// what its sender said it is is not known any more: the file's extension, by which the
 			// desktop opens it, says what it should be
-			return path, mime.TypeByExtension(filepath.Ext(path)), nil
+			return path, mime.TypeByExtension(filepath.Ext(path)), false, nil
 		}
-		return "", "", errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
+		return "", "", false, errors.New("This message's media are no longer known. They are remembered only while Pidgin runs, for the most recent messages.")
 	}
 	found, ok := handler.media.variant(chat, id, variant_key)
 	if !ok {
-		return "", "", fmt.Errorf("This message has no medium %q.", variant_key)
+		return "", "", false, fmt.Errorf("This message has no medium %q.", variant_key)
 	}
 	variant := &found
 	hash := hex.EncodeToString(variant.sha256)
 	if path := downloaded_media.find(hash, variant.length); path != "" {
-		return path, variant.mimetype, nil
+		return path, variant.mimetype, false, nil
 	}
 	if local_path == "" {
 		local_path = handler.media.path(chat, id)
 	}
 	if local_path == "" {
-		return "", "", errors.New("No place to save the file was given.")
+		return "", "", false, errors.New("No place to save the file was given.")
 	}
 	path, file, err := reserve_path(path_for_variant(local_path, *variant), hash, variant.length)
 	if err != nil {
-		return "", "", fmt.Errorf("Failed to save the file: %v", err)
+		return "", "", false, fmt.Errorf("Failed to save the file: %v", err)
 	}
 	if file != nil {
-		err := handler.download_variant(file, entry, variant)
+		// the start of a big file is inspected while the rest still comes
+		on_start := func(start []byte) {
+			if found := inspect("", start, variant.mimetype); found.note != "" {
+				purple_media_verdict(handler.account, chat, id, variant_key, found)
+			}
+		}
+		err := handler.download_variant(file, entry, variant, on_start)
 		close_err := file.Close()
 		if err == nil {
 			err = close_err
@@ -685,20 +672,27 @@ func (handler *Handler) fetch_media_now(chat string, id string, variant_key stri
 		if err != nil {
 			// created by this download, so no one else's
 			os.Remove(path)
-			return "", "", fmt.Errorf("Failed to download: %v", err)
+			return "", "", false, fmt.Errorf("Failed to download: %v", err)
 		}
 	}
+	if file != nil {
+		mark_downloaded(path, media_origin(entry.sender))
+	}
 	downloaded_media.add(hash, variant.length, path)
-	return path, variant.mimetype, nil
+	return path, variant.mimetype, file != nil, nil
 }
 
 // download_variant writes the variant into the file reserved for it, which the caller closes
-func (handler *Handler) download_variant(file *os.File, entry *media_entry, variant *media_variant) error {
+func (handler *Handler) download_variant(file *os.File, entry *media_entry, variant *media_variant, on_start func([]byte)) error {
+	if variant.length <= inspect_bytes {
+		// inspected once it is all here
+		on_start = nil
+	}
 	if variant.downloadable != nil {
-		return handler.download_attachment_to(file, variant.downloadable)
+		return handler.download_attachment_inspected(file, variant.downloadable, on_start)
 	}
 	if variant.key == media_variant_original && entry.original != nil {
-		return handler.download_attachment_to(file, entry.original)
+		return handler.download_attachment_inspected(file, entry.original, on_start)
 	}
 	// another encoding of a video: the message gives its path and hash only, not keys of its own
 	var destination whatsmeow.File = file
@@ -709,6 +703,9 @@ func (handler *Handler) download_variant(file *os.File, entry *media_entry, vari
 	if variant.enc_sha256 == nil {
 		// not encrypted, as whatsmeow tells it
 		media_key = nil
+	}
+	if on_start != nil {
+		destination = new_inspecting_file(destination, media_key, entry.media_type, on_start)
 	}
 	return handler.client.DownloadMediaWithPathToFile(context.TODO(), variant.direct_path, variant.enc_sha256, variant.sha256, media_key, entry.media_type, "", false, destination)
 }

@@ -45,10 +45,13 @@ static PangoLayout *(*p_gtk_widget_create_pango_layout)(GtkWidget *widget, const
 static void (*p_pango_layout_get_pixel_size)(PangoLayout *layout, int *width, int *height);
 static void (*p_gtk_imhtml_insert_html_at_iter)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GtkTextIter *iter);
 static void (*p_gtk_text_buffer_get_iter_at_mark)(GtkTextBuffer *buffer, GtkTextIter *iter, GtkTextMark *mark);
-static gboolean (*p_gtk_text_iter_forward_char)(GtkTextIter *iter);
-static gboolean (*p_gtk_text_iter_forward_lines)(GtkTextIter *iter, gint count);
-static gboolean (*p_gtk_text_iter_forward_to_line_end)(GtkTextIter *iter);
-static gboolean (*p_gtk_text_iter_ends_line)(const GtkTextIter *iter);
+static gboolean (*p_gtk_text_iter_backward_to_tag_toggle)(GtkTextIter *iter, GtkTextTag *tag);
+static GSList *(*p_gtk_text_iter_get_toggled_tags)(const GtkTextIter *iter, gboolean toggled_on);
+static gint (*p_gtk_text_iter_compare)(const GtkTextIter *lhs, const GtkTextIter *rhs);
+static void (*p_gtk_text_buffer_get_end_iter)(GtkTextBuffer *buffer, GtkTextIter *iter);
+static void (*p_gtk_text_buffer_delete_mark)(GtkTextBuffer *buffer, GtkTextMark *mark);
+static void (*p_gtk_text_buffer_move_mark)(GtkTextBuffer *buffer, GtkTextMark *mark, const GtkTextIter *where);
+static void (*p_gtk_imhtml_delete)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *end);
 static GtkTextMark *(*p_gtk_text_buffer_create_mark)(GtkTextBuffer *buffer, const gchar *mark_name, const GtkTextIter *where, gboolean left_gravity);
 static GtkTextMark *(*p_gtk_text_buffer_get_mark)(GtkTextBuffer *buffer, const gchar *name);
 
@@ -89,10 +92,13 @@ gboolean gowhatsapp_pidgin_ui_init(gowhatsapp_link_clicked_cb link_clicked) {
         LOOK_UP(self, pango_layout_get_pixel_size) &&
         LOOK_UP(self, gtk_imhtml_insert_html_at_iter) &&
         LOOK_UP(self, gtk_text_buffer_get_iter_at_mark) &&
-        LOOK_UP(self, gtk_text_iter_forward_char) &&
-        LOOK_UP(self, gtk_text_iter_forward_lines) &&
-        LOOK_UP(self, gtk_text_iter_forward_to_line_end) &&
-        LOOK_UP(self, gtk_text_iter_ends_line) &&
+        LOOK_UP(self, gtk_text_iter_backward_to_tag_toggle) &&
+        LOOK_UP(self, gtk_text_iter_get_toggled_tags) &&
+        LOOK_UP(self, gtk_text_iter_compare) &&
+        LOOK_UP(self, gtk_text_buffer_get_end_iter) &&
+        LOOK_UP(self, gtk_text_buffer_delete_mark) &&
+        LOOK_UP(self, gtk_text_buffer_move_mark) &&
+        LOOK_UP(self, gtk_imhtml_delete) &&
         LOOK_UP(self, gtk_text_buffer_create_mark) &&
         LOOK_UP(self, gtk_text_buffer_get_mark);
     g_module_close(self);
@@ -179,63 +185,108 @@ static GtkIMHtmlImage *find_picture(GtkIMHtml *imhtml, int image_id) {
     return sd ? (GtkIMHtmlImage *)sd->scalable : NULL;
 }
 
-static char *mark_name_with(const char *mark_name, const char *end) {
-    return g_strconcat(mark_name, end, NULL);
+static char *mark_name_with(const char *mark_name, const char *suffix) {
+    return g_strconcat(mark_name, suffix, NULL);
 }
 
-static void insert_marked(GtkIMHtml *imhtml, GtkTextIter *at, const char *html, const char *mark_name);
-
-gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, int lines, const char *html, const char *mark_name) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    struct scalable_data *sd = imhtml ? find_scalable(imhtml, image_id) : NULL;
-    if (sd == NULL || sd->mark == NULL) {
-        return FALSE;
+static void put_mark(GtkTextBuffer *buffer, const char *mark_name, const char *suffix, const GtkTextIter *where, gboolean left_gravity) {
+    char *name = mark_name_with(mark_name, suffix);
+    GtkTextMark *old = p_gtk_text_buffer_get_mark(buffer, name);
+    if (old != NULL) {
+        p_gtk_text_buffer_delete_mark(buffer, old);
     }
+    p_gtk_text_buffer_create_mark(buffer, name, where, left_gravity);
+    g_free(name);
+}
+
+// so many tag toggles are looked at, back from the end, for a link just shown
+#define LINK_SEARCH_TOGGLES 512
+
+// where the last link to the URL starts, among the links GtkIMHtml tags (each tag has its URL as "link_url")
+static gboolean find_link(GtkTextBuffer *buffer, const char *url, GtkTextIter *start) {
     GtkTextIter iter;
-    // GtkIMHtml's mark is right before the picture
-    p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &iter, sd->mark);
-    p_gtk_text_iter_forward_char(&iter);
-    if (lines > 0) {
-        // to the end of the last of the lines below the picture
-        p_gtk_text_iter_forward_lines(&iter, lines);
-        if (!p_gtk_text_iter_ends_line(&iter)) {
-            p_gtk_text_iter_forward_to_line_end(&iter);
+    p_gtk_text_buffer_get_end_iter(buffer, &iter);
+    for (int toggles = 0; toggles < LINK_SEARCH_TOGGLES && p_gtk_text_iter_backward_to_tag_toggle(&iter, NULL); toggles++) {
+        GSList *tags = p_gtk_text_iter_get_toggled_tags(&iter, TRUE);
+        gboolean found = FALSE;
+        for (GSList *tag = tags; tag != NULL && !found; tag = tag->next) {
+            found = purple_strequal(g_object_get_data(G_OBJECT(tag->data), "link_url"), url);
+        }
+        g_slist_free(tags);
+        if (found) {
+            *start = iter;
+            return TRUE;
         }
     }
-    insert_marked(imhtml, &iter, html, mark_name);
-    return TRUE;
-}
-
-gboolean gowhatsapp_pidgin_insert_after_marked(PurpleConversation *conv, const char *after_mark_name, const char *html, const char *mark_name) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    char *end_name = imhtml ? mark_name_with(after_mark_name, "-end") : NULL;
-    GtkTextMark *end = end_name ? p_gtk_text_buffer_get_mark(imhtml->text_buffer, end_name) : NULL;
-    g_free(end_name);
-    if (end == NULL) {
-        return FALSE;
-    }
-    GtkTextIter iter;
-    p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &iter, end);
-    insert_marked(imhtml, &iter, html, mark_name);
-    return TRUE;
-}
-
-static void insert_marked(GtkIMHtml *imhtml, GtkTextIter *at, const char *html, const char *mark_name) {
-    GtkTextBuffer *buffer = imhtml->text_buffer;
-    GtkTextIter iter = *at;
-    char *start = mark_name_with(mark_name, "-start");
-    char *end = mark_name_with(mark_name, "-end");
-    // what is inserted goes between them: the start stays before it, the end moves after it
-    p_gtk_text_buffer_create_mark(buffer, start, &iter, TRUE);
-    p_gtk_text_buffer_create_mark(buffer, end, &iter, FALSE);
-    p_gtk_imhtml_insert_html_at_iter(imhtml, html, GTK_IMHTML_NO_SCROLL, &iter);
-    g_free(start);
-    g_free(end);
+    return FALSE;
 }
 
 /*
- * GtkIMHtmlImage scales its still picture to the window; a picture written over its stand-in
- * may be an animation, which is shown as such whenever it fits.
+ * A message just shown gets marks around what this plug-in wrote, past the header Pidgin wrote
+ * (its time and author): "-start" where its picture is, or else its first link, and "-end" at
+ * the end of the conversation. Both stay where they are as text is inserted at them, as the next
+ * message is, after the end.
+ */
+gboolean gowhatsapp_pidgin_mark_message(PurpleConversation *conv, int image_id, const char *first_url, const char *mark_name) {
+    GtkIMHtml *imhtml = get_imhtml(conv);
+    if (imhtml == NULL) {
+        return FALSE;
+    }
+    GtkTextBuffer *buffer = imhtml->text_buffer;
+    GtkTextIter start, end;
+    struct scalable_data *sd = image_id ? find_scalable(imhtml, image_id) : NULL;
+    if (sd != NULL && sd->mark != NULL) {
+        // GtkIMHtml's mark is right before the picture
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &start, sd->mark);
+    } else if (first_url == NULL || !find_link(buffer, first_url, &start)) {
+        return FALSE;
+    }
+    p_gtk_text_buffer_get_end_iter(buffer, &end);
+    put_mark(buffer, mark_name, "-start", &start, TRUE);
+    put_mark(buffer, mark_name, "-end", &end, TRUE);
+    return TRUE;
+}
+
+/*
+ * Writes the message again, between its marks, as the html says now: its picture come, a note
+ * on a file, a link come later. Pidgin's own pictures in what is written over go with it.
+ */
+gboolean gowhatsapp_pidgin_replace_message(PurpleConversation *conv, const char *mark_name, const char *html) {
+    GtkIMHtml *imhtml = get_imhtml(conv);
+    if (imhtml == NULL) {
+        return FALSE;
+    }
+    GtkTextBuffer *buffer = imhtml->text_buffer;
+    char *start_name = mark_name_with(mark_name, "-start");
+    char *end_name = mark_name_with(mark_name, "-end");
+    GtkTextMark *start_mark = p_gtk_text_buffer_get_mark(buffer, start_name);
+    GtkTextMark *end_mark = p_gtk_text_buffer_get_mark(buffer, end_name);
+    g_free(start_name);
+    g_free(end_name);
+    if (start_mark == NULL || end_mark == NULL) {
+        return FALSE;
+    }
+    GtkTextIter start, end;
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, end_mark);
+    if (p_gtk_text_iter_compare(&start, &end) >= 0) {
+        // gone, as when Pidgin trimmed the conversation's oldest lines
+        return FALSE;
+    }
+    p_gtk_imhtml_delete(imhtml, &start, &end);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+    // what is inserted goes after the start, and the end after it
+    GtkTextMark *after = p_gtk_text_buffer_create_mark(buffer, NULL, &start, FALSE);
+    p_gtk_imhtml_insert_html_at_iter(imhtml, html, GTK_IMHTML_NO_SCROLL, &start);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, after);
+    p_gtk_text_buffer_move_mark(buffer, end_mark, &end);
+    p_gtk_text_buffer_delete_mark(buffer, after);
+    return TRUE;
+}
+
+/*
+ * GtkIMHtmlImage scales its still picture to the window; an animation swapped in for it is
+ * shown as such whenever it fits.
  */
 static void scale_animated(GtkIMHtmlScalable *scalable, int width, int height) {
     GtkIMHtmlImage *image = (GtkIMHtmlImage *)scalable;
@@ -256,11 +307,9 @@ static void scale_animated(GtkIMHtmlScalable *scalable, int width, int height) {
 // GdkPixbufAnimation is deprecated, but it is what Pidgin 2 shows animations with
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 /*
- * The picture in the file, decoded in the size it is shown in: what the file says its size is, read
- * before anything is decoded, cut down to the limits. One fitting them as it is may be an animation.
- * One whose size is beyond belief is not decoded.
+ * The size a picture is shown in; FALSE if it is too big for the font to be decoded, as its
+ * header says, before anything of it is decoded.
  */
-// The size a picture is shown in; FALSE if it is too big for the font to be decoded
 static gboolean shown_size(PurpleConversation *conv, int width, int height, int *shown_width, int *shown_height) {
     int max_width, max_height;
     gowhatsapp_pidgin_picture_limits(conv, &max_width, &max_height);
@@ -272,72 +321,116 @@ static gboolean shown_size(PurpleConversation *conv, int width, int height, int 
         (gint64)width <= (gint64)GOWHATSAPP_PICTURE_SHRINK_MAX * GOWHATSAPP_PICTURE_UNMEASURED_WIDTH * max_height;
 }
 
-static gboolean load_picture(PurpleConversation *conv, const char *path, GdkPixbuf **still, GdkPixbufAnimation **animation) {
+typedef struct {
+    PurpleConversation *conv;
+    int width, height; // as the picture's header says
+    int shown_width, shown_height;
+    gboolean refused;
+} picture_load;
+
+static void picture_size_prepared(GdkPixbufLoader *loader, int width, int height, gpointer data) {
+    picture_load *load = data;
+    load->width = width;
+    load->height = height;
+    if (!shown_size(load->conv, width, height, &load->shown_width, &load->shown_height)) {
+        // stopped before anything is decoded, as gdk_pixbuf_get_file_info() stops it
+        load->refused = TRUE;
+        gdk_pixbuf_loader_set_size(loader, 0, 0);
+    } else if (load->shown_width != width || load->shown_height != height) {
+        // the JPEG loader scales as it decodes: what is not shown is not held either
+        gdk_pixbuf_loader_set_size(loader, load->shown_width, load->shown_height);
+    }
+}
+
+// so many frames of an animation are decoded at most, counted as they come
+static int count_frames(GdkPixbufAnimation *animation, int most) {
+    GTimeVal time = {0, 0};
+    GdkPixbufAnimationIter *iter = gdk_pixbuf_animation_get_iter(animation, &time);
+    GdkPixbuf *first = gdk_pixbuf_animation_iter_get_pixbuf(iter);
+    int frames = 1;
+    while (frames <= most && !gdk_pixbuf_animation_iter_on_currently_loading_frame(iter)) {
+        int delay = gdk_pixbuf_animation_iter_get_delay_time(iter);
+        if (delay < 0) {
+            break;
+        }
+        g_time_val_add(&time, (glong)MAX(delay, 10) * 1000);
+        gdk_pixbuf_animation_iter_advance(iter, &time);
+        if (gdk_pixbuf_animation_iter_get_pixbuf(iter) == first) {
+            // round again
+            break;
+        }
+        frames++;
+    }
+    g_object_unref(iter);
+    return frames;
+}
+
+/*
+ * The picture in the file, decoded only by the loader of the type its sender says it is: a file
+ * of another type fails, never reaching another loader. Its size is read from its header first,
+ * and a picture beyond the limits is not decoded at all; one shown smaller than it is is decoded
+ * in that size, a still. An animation shown in its own size stays one, within limits on its file
+ * and its frames: their number is not in any header.
+ */
+gboolean gowhatsapp_pidgin_load_picture(PurpleConversation *conv, const char *path, const char *mimetype, GdkPixbuf **still, GdkPixbufAnimation **animation) {
     *still = NULL;
     *animation = NULL;
-    int width = 0, height = 0;
-    int shown_width, shown_height;
-    if (path == NULL || gdk_pixbuf_get_file_info(path, &width, &height) == NULL || !shown_size(conv, width, height, &shown_width, &shown_height)) {
-        purple_debug_warning(GOWHATSAPP_NAME, "Not showing %s, of %d×%d.\n", path ? path : "nothing", width, height);
+    gchar *contents = NULL;
+    gsize length = 0;
+    if (path == NULL || mimetype == NULL || !g_file_get_contents(path, &contents, &length, NULL)) {
         return FALSE;
     }
-    if (shown_width == width && shown_height == height) {
-        *animation = gdk_pixbuf_animation_new_from_file(path, NULL);
-        if (*animation == NULL) {
-            return FALSE;
-        }
-        *still = g_object_ref(gdk_pixbuf_animation_get_static_image(*animation));
-        if (gdk_pixbuf_animation_is_static_image(*animation)) {
-            g_object_unref(*animation);
-            *animation = NULL;
-        }
-        return TRUE;
+    gboolean animated_type = purple_strequal(mimetype, "image/gif") || purple_strequal(mimetype, "image/webp");
+    if (animated_type && length > GOWHATSAPP_ANIMATION_BYTES_MAX) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Not showing %s, of %" G_GSIZE_FORMAT " bytes: too many for %s.\n", path, length, mimetype);
+        g_free(contents);
+        return FALSE;
     }
-    // the JPEG loader scales as it decodes: what is not shown is not held either
-    *still = gdk_pixbuf_new_from_file_at_scale(path, shown_width, shown_height, TRUE, NULL);
+    GError *error = NULL;
+    GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_mime_type(mimetype, &error);
+    if (loader == NULL) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Not showing %s: %s\n", path, error ? error->message : mimetype);
+        g_clear_error(&error);
+        g_free(contents);
+        return FALSE;
+    }
+    picture_load load = {conv, 0, 0, 0, 0, FALSE};
+    g_signal_connect(loader, "size-prepared", G_CALLBACK(picture_size_prepared), &load);
+    gboolean fine = TRUE;
+    for (gsize at = 0; fine && at < length; at += GOWHATSAPP_PICTURE_CHUNK) {
+        fine = gdk_pixbuf_loader_write(loader, (const guchar *)contents + at, MIN(GOWHATSAPP_PICTURE_CHUNK, length - at), NULL) && !load.refused;
+        GdkPixbufAnimation *so_far = fine ? gdk_pixbuf_loader_get_animation(loader) : NULL;
+        if (so_far != NULL && !gdk_pixbuf_animation_is_static_image(so_far) && count_frames(so_far, GOWHATSAPP_ANIMATION_FRAMES_MAX) > GOWHATSAPP_ANIMATION_FRAMES_MAX) {
+            purple_debug_warning(GOWHATSAPP_NAME, "Not showing %s: more than %d frames.\n", path, GOWHATSAPP_ANIMATION_FRAMES_MAX);
+            fine = FALSE;
+        }
+    }
+    g_free(contents);
+    // closed even when given up on, as a loader must be
+    fine = gdk_pixbuf_loader_close(loader, fine ? &error : NULL) && fine;
+    if (!fine) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Not showing %s, said to be %s, of %d×%d%s%s\n", path, mimetype, load.width, load.height,
+            error ? ": " : ".", error ? error->message : "");
+        g_clear_error(&error);
+        g_object_unref(loader);
+        return FALSE;
+    }
+    GdkPixbufAnimation *decoded = gdk_pixbuf_loader_get_animation(loader);
+    if (decoded != NULL && !gdk_pixbuf_animation_is_static_image(decoded) &&
+        load.shown_width == load.width && load.shown_height == load.height) {
+        *animation = g_object_ref(decoded);
+        *still = g_object_ref(gdk_pixbuf_animation_get_static_image(decoded));
+    } else if (gdk_pixbuf_loader_get_pixbuf(loader) != NULL) {
+        *still = g_object_ref(gdk_pixbuf_loader_get_pixbuf(loader));
+    }
+    g_object_unref(loader);
     return *still != NULL;
 }
 
-static void set_picture(GtkIMHtml *imhtml, GtkIMHtmlImage *image, GdkPixbuf *still, GdkPixbufAnimation *animation, const char *name);
-
-gboolean gowhatsapp_pidgin_replace_picture(PurpleConversation *conv, int image_id, const char *path, const char *name) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    GtkIMHtmlImage *image = imhtml ? find_picture(imhtml, image_id) : NULL;
-    if (image == NULL) {
-        return FALSE;
-    }
-    GdkPixbuf *still;
-    GdkPixbufAnimation *animation;
-    if (!load_picture(conv, path, &still, &animation)) {
-        return FALSE;
-    }
-    set_picture(imhtml, image, still, animation, name);
-    return TRUE;
-}
-
-gboolean gowhatsapp_pidgin_replace_picture_pixbuf(PurpleConversation *conv, int image_id, GdkPixbuf *pixbuf, const char *name) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    GtkIMHtmlImage *image = imhtml ? find_picture(imhtml, image_id) : NULL;
-    if (image == NULL || pixbuf == NULL) {
-        return FALSE;
-    }
-    int width = gdk_pixbuf_get_width(pixbuf), height = gdk_pixbuf_get_height(pixbuf);
-    int max_width, max_height;
-    gowhatsapp_pidgin_picture_limits(conv, &max_width, &max_height);
-    gowhatsapp_fit_size(&width, &height, max_width, max_height);
-    GdkPixbuf *shown = (width == gdk_pixbuf_get_width(pixbuf) && height == gdk_pixbuf_get_height(pixbuf))
-        ? g_object_ref(pixbuf) : gdk_pixbuf_scale_simple(pixbuf, width, height, GDK_INTERP_BILINEAR);
-    if (shown == NULL) {
-        return FALSE;
-    }
-    set_picture(imhtml, image, shown, NULL, name);
-    return TRUE;
-}
-
-// Writes the picture over the one shown, which it takes the references of
+// Writes the picture over the one shown, keeping its own references
 static void set_picture(GtkIMHtml *imhtml, GtkIMHtmlImage *image, GdkPixbuf *still, GdkPixbufAnimation *animation, const char *name) {
     g_object_unref(image->pixbuf);
-    image->pixbuf = still;
+    image->pixbuf = g_object_ref(still);
     image->width = gdk_pixbuf_get_width(still);
     image->height = gdk_pixbuf_get_height(still);
     // "Save Image..." suggests this name
@@ -346,13 +439,27 @@ static void set_picture(GtkIMHtml *imhtml, GtkIMHtmlImage *image, GdkPixbuf *sti
     p_gtk_image_set_from_pixbuf(image->image, still);
     if (animation != NULL) {
         // the image's widget holds the animation from now on
-        g_object_set_data_full(G_OBJECT(image->image), ANIMATION_KEY, animation, g_object_unref);
+        g_object_set_data_full(G_OBJECT(image->image), ANIMATION_KEY, g_object_ref(animation), g_object_unref);
         image->scalable.scale = scale_animated;
     }
     int width, height;
     if (get_room(imhtml, &width, &height)) {
         image->scalable.scale(&image->scalable, width, height);
     }
+}
+
+/*
+ * An animation, which the image store cannot hold as such, written over the picture shown with
+ * the image store's id; FALSE if there is none such.
+ */
+gboolean gowhatsapp_pidgin_show_animation(PurpleConversation *conv, int image_id, GdkPixbuf *still, GdkPixbufAnimation *animation, const char *name) {
+    GtkIMHtml *imhtml = get_imhtml(conv);
+    GtkIMHtmlImage *image = imhtml ? find_picture(imhtml, image_id) : NULL;
+    if (image == NULL || still == NULL) {
+        return FALSE;
+    }
+    set_picture(imhtml, image, still, animation, name);
+    return TRUE;
 }
 
 G_GNUC_END_IGNORE_DEPRECATIONS
@@ -422,11 +529,11 @@ void gowhatsapp_pidgin_picture_set_tooltip(PurpleConversation *conv, int image_i
 #else
 // built without Pidgin's headers
 
-gboolean gowhatsapp_pidgin_insert_after_picture(PurpleConversation *conv, int image_id, int lines, const char *html, const char *mark_name) {
+gboolean gowhatsapp_pidgin_mark_message(PurpleConversation *conv, int image_id, const char *first_url, const char *mark_name) {
     return FALSE;
 }
 
-gboolean gowhatsapp_pidgin_insert_after_marked(PurpleConversation *conv, const char *after_mark_name, const char *html, const char *mark_name) {
+gboolean gowhatsapp_pidgin_replace_message(PurpleConversation *conv, const char *mark_name, const char *html) {
     return FALSE;
 }
 
@@ -446,11 +553,13 @@ void gowhatsapp_pidgin_picture_limits(PurpleConversation *conv, int *width, int 
     *width = GOWHATSAPP_PICTURE_UNMEASURED_WIDTH * *height;
 }
 
-gboolean gowhatsapp_pidgin_replace_picture(PurpleConversation *conv, int image_id, const char *path, const char *name) {
+gboolean gowhatsapp_pidgin_load_picture(PurpleConversation *conv, const char *path, const char *mimetype, struct _GdkPixbuf **still, struct _GdkPixbufAnimation **animation) {
+    *still = NULL;
+    *animation = NULL;
     return FALSE;
 }
 
-gboolean gowhatsapp_pidgin_replace_picture_pixbuf(PurpleConversation *conv, int image_id, struct _GdkPixbuf *pixbuf, const char *name) {
+gboolean gowhatsapp_pidgin_show_animation(PurpleConversation *conv, int image_id, struct _GdkPixbuf *still, struct _GdkPixbufAnimation *animation, const char *name) {
     return FALSE;
 }
 

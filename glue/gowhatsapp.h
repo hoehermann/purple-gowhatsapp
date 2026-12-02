@@ -84,6 +84,7 @@ void gowhatsapp_media_uninit(void);
 void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_media_fetched(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_media_variant_added(gowhatsapp_message_t *gwamsg);
+void gowhatsapp_media_verdict(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_media_dropped(gowhatsapp_message_t *gwamsg);
 GList *gowhatsapp_blist_node_menu(PurpleBlistNode *node);
 

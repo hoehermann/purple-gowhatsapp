@@ -189,7 +189,8 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			// a preview of the document, such as its first page, if the sender's app made one
 			thumbnail = dm.GetJPEGThumbnail()
 			cover = document_cover(dm)
-			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, mimetype, 0, 0, 0, "", length)}}
+			variants = []media_variant{{key: media_variant_original, label: describe(filename+extension, mimetype, 0, 0, 0, "", length),
+				note: name_note(extension, mimetype)}}
 		}
 	}
 	if data_type != C.gowhatsapp_attachment_type_none {
@@ -224,8 +225,13 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 			variants:   variants,
 		})
 		caption = escape_text(caption)
+		local_path := ""
+		if data_type == C.gowhatsapp_attachment_type_image || data_type == C.gowhatsapp_attachment_type_sticker {
+			// a picture downloaded before is shown at once, without a stand-in
+			local_path = downloaded_media.find(hash, length)
+		}
 		purple_handle_attachment(handler.account, chat, source.IsGroup, sender, caption, id, timestamp, data_type, filename, extension, mimetype, hash, length, downloadable,
-			width, height, thumbnail_rgba, thumbnail_width, thumbnail_height, cover != nil, variants)
+			width, height, thumbnail_rgba, thumbnail_width, thumbnail_height, cover != nil, variants, local_path)
 	}
 }
 
@@ -264,9 +270,17 @@ func (handler *Handler) download_attachment(local_file_path string, message what
 
 // download_attachment_to writes the attachment into a file opened for it, which the caller closes
 func (handler *Handler) download_attachment_to(file *os.File, message whatsmeow.DownloadableMessage) error {
+	return handler.download_attachment_inspected(file, message, nil)
+}
+
+// download_attachment_inspected downloads the attachment, its start inspected while the rest comes, if on_start is given
+func (handler *Handler) download_attachment_inspected(file *os.File, message whatsmeow.DownloadableMessage, on_start func([]byte)) error {
 	var destination whatsmeow.File = file
 	if !fallocate_supported(file) {
 		destination = unpreallocated_file{file}
+	}
+	if on_start != nil {
+		destination = new_inspecting_file(destination, message.GetMediaKey(), whatsmeow.GetMediaType(message), on_start)
 	}
 	return handler.client.DownloadToFile(context.TODO(), message, destination)
 }
