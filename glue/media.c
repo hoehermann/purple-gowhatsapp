@@ -1272,6 +1272,18 @@ static void deleting_conversation(PurpleConversation *conv, gpointer data) {
     }
 }
 
+static guint connect_source = 0;
+
+/*
+ * Connected once the core is up: a protocol plug-in is loaded before purple's conversations are,
+ * and connecting to their signals then fails.
+ */
+static gboolean connect_signals(gpointer plugin) {
+    connect_source = 0;
+    purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
+    return FALSE;
+}
+
 void gowhatsapp_media_init(PurplePlugin *plugin) {
     if (items == NULL) {
         items = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, media_item_free);
@@ -1280,12 +1292,18 @@ void gowhatsapp_media_init(PurplePlugin *plugin) {
         warnings = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     }
     if (gowhatsapp_pidgin_ui_init(media_link_clicked)) {
-        purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
+        if (connect_source == 0) {
+            connect_source = g_idle_add(connect_signals, plugin);
+        }
         purple_debug_info(GOWHATSAPP_NAME, "Media are shown at once in Pidgin, links to them are %s.\n", GOWHATSAPP_MEDIA_LINK_SCHEME);
     }
 }
 
 void gowhatsapp_media_uninit(void) {
+    if (connect_source) {
+        g_source_remove(connect_source);
+        connect_source = 0;
+    }
     gowhatsapp_pidgin_ui_uninit();
     remove_temporary_directory();
 }
