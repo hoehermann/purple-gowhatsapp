@@ -26,6 +26,9 @@
     MESSAGE_TYPE(attachment) \
     MESSAGE_TYPE(profile_picture) \
     MESSAGE_TYPE(group) \
+    MESSAGE_TYPE(media) \
+    MESSAGE_TYPE(media_variant) \
+    MESSAGE_TYPE(media_verdict) \
     MESSAGE_TYPE(max) \
 
 #define GENERATE_MESSAGE_ENUM(ENUM) gowhatsapp_message_type_##ENUM,
@@ -48,6 +51,10 @@ enum gowhatsapp_message_type {
 enum gowhatsapp_attachment_type {
     FOREACH_ATTACHMENT_TYPE(GENERATE_ATTACHMENT_ENUM)
 };
+
+// what was found in a medium's file
+#define GOWHATSAPP_VERDICT_WITHHOLD 1 // not opened as it is downloaded
+#define GOWHATSAPP_VERDICT_UNCLICKABLE 2 // not linked: its path is given instead
 
 // Structure to communicate go → purple.
 // This holds all data for incoming messages, error messages, login data, etc.
@@ -77,6 +84,14 @@ struct gowhatsapp_message {
     char *hash_hex;
     uint64_t filesize;
     uintptr_t download_handle; // a reference to the structure needed for the actual download
+    uint32_t width; /// of a picture or video, as sent
+    uint32_t height;
+    char hasCover; /// a video or document has a cover to download, bigger than the thumbnail in blob
+    uint32_t thumbnailWidth; /// the thumbnail in blob, decoded into RGBA pixels
+    uint32_t thumbnailHeight;
+    char **variants; /// the forms a medium can be downloaded in, each "key<TAB>description<TAB>sha256<TAB>MIME type<TAB>addition to the file name<TAB>note"
+    char verdict; /// what was found in a medium's file, GOWHATSAPP_VERDICT_... bits; its note is in name
+    char *local_path; /// a picture's file, downloaded before
 };
 typedef struct gowhatsapp_message gowhatsapp_message_t;
 
@@ -88,6 +103,9 @@ extern gboolean process_message_bridge(gpointer data);
 
 // for checking if the account exists before trying to read settings from it
 extern int gowhatsapp_account_exists(PurpleAccount *account);
+
+// whether Pidgin's conversation window shows media, other forms of them included (see glue/pidgin_ui.c)
+extern gboolean gowhatsapp_pidgin_ui_available(void);
 
 // for releasing the memory of a message struct
 void gowhatsapp_free_message(gowhatsapp_message_t *gwamsg);

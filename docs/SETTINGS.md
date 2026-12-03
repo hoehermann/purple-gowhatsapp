@@ -40,12 +40,29 @@
 
   Note: Attachment download behaviour is influenced by the `attachment-path-template` setting.
 
+  In Pidgin, media are shown as described under `download-media-automatically`, where `inline` and `both` both mean that photos and stickers are shown, and `xfer` that they are linked to, as any other file is. With `inline`, photos and stickers are saved in a temporary directory, removed with what is in it when the plug-in is unloaded, as Pidgin quits.
+
+* `download-media-automatically` bool\
+  Pidgin only. If set to true (default), photos and stickers are downloaded as their messages come. Each contact or group chat can override this from its menu in the buddy list (also found in the conversation window): "Download media automatically" or "Stop downloading media automatically".
+
+  In Pidgin, a message with a photo, a sticker or a video is shown at once, its picture as a stand-in: the low-quality thumbnail the message carries, else a grey box. The picture itself takes the stand-in's place when it has been downloaded, at once if media are downloaded automatically, else when the stand-in is clicked. A downloaded picture opens in the desktop's viewer when clicked. Its menu (the right button) has, after Pidgin's own items, "Open File", "Save File..." and "Copy File", and it can be dragged out: each gives the file as sent, downloading it first if need be, where Pidgin's own "Save Image..." saves the picture as shown. A picture already downloaded, as from an earlier message, is shown at once, without a stand-in. A picture is decoded only as the type its sender says it is, by gdk-pixbuf's loader of that type alone: a file of another type is not shown, its stand-in stays, and clicking it opens the file. An animation (GIF, WebP) is shown as one only from a file of no more than 1 MB, with no more than 1009 frames. A video's cover, or a document's preview, is shown as the message carries it, and opens the file when clicked; where media are downloaded automatically, a bigger cover, if the sender uploaded one, takes its place.
+
+  No picture is shown taller than 23 lines of the conversation's text, nor wider than the conversation (or, while the conversation's width is not known yet, three times that height): a bigger one is shrunk as it is decoded. A picture more than 17 times as tall as 23 lines, or as wide as 69 lines are tall (three times as much), is not decoded at all, however big the window, and stays a stand-in: clicking it opens the file. The files, and their links, are as sent.
+
+  Every medium gets links, one for each form it can be had in, saying only what its messages say of it: MIME type, size, length, file size, a document's name. A photo or video sent in HD comes in standard quality and in HD, and WhatsApp may have encoded a video in other forms too. Clicking a link (or a video's cover) downloads the file, unless it is here already, and opens it with the desktop's program for it.
+
+  Each file downloaded is marked as come from elsewhere, as browsers mark theirs: with the "Mark of the Web" on Windows and the quarantine on macOS, of which the system warns when the file is opened, and elsewhere with freedesktop.org's extended attributes `user.xdg.origin.url` (its sender, as `https://wa.me/<number>`, where the sender is known by a phone number) and `user.xdg.publisher`, where the file system keeps them. Each file downloaded is looked at, by GIO's `g_content_type_guess()` and shared-mime-info's database (on Windows, GIO tells only text from anything else; programs and scripts are still told by their first bytes, there and wherever GIO cannot tell, and Windows' own warnings and virus checkers are relied on for the rest), as soon as its first megabyte is here, the rest still coming; what is found is said next to its link: "image/png, but seems like image/webp", say. A file just downloaded with something found against it is not opened; clicking its link once more opens it anyway. A program or a script whose sender says it is one, or says nothing, is linked with a warning not to open programs from strangers; one said to be something else is not linked at all: its path is given instead, to be copied by whoever wants to. A document whose name does not fit the type its sender says ("said to be application/pdf, but named .exe") says so next to its link from the start. Nothing asks where to save it: files go where `attachment-path-template` says, else to `$purple/whatsapp-media/$title/$filename$extension`. A file downloaded once is found again by its hash, listed in `whatsmeow-media.index` in the purple directory, and not downloaded twice.
+
+  The links (`whatsmeow://...`) are handled by the plug-in, and end with the name the file is saved under. They also work in the conversation log, after Pidgin restarts, for files downloaded before. The media of a message are remembered while Pidgin runs, for the most recent messages; older ones can no longer be downloaded.
+
+  Other front-ends get media as described under `attachment-path-template`.
+
 * `group-is-file-origin` bool  
   It set to true (default), when a file is posted into a group chat, that chat will be the origin of the file. If set to false, the file will originate from the group chat *participant*. At time of writing, Bitlbee wants this to be false.  
   Note: File transfers for group chats are supported since libpurple 2.14.0.
 
 * `attachment-path-template` string  
-  This is a template for specifying a path to a local file-name. Setting this to a non-empty value will enable the automated downloader which stores attachments immediately, completely bypassing libpurple's file transfer mechanism. This can be useful for message bridges with limited resources. Also it can help with maintaining the order of messages. Sub-directories will be created as needed. Profile pictures will be stored in the contact's directory.
+  This is a template for specifying a path to a local file-name. In Pidgin, it only sets where media are stored; `download-media-automatically` decides when they are downloaded. In other front-ends, setting this to a non-empty value will enable the automated downloader which stores attachments immediately, completely bypassing libpurple's file transfer mechanism. This can be useful for message bridges with limited resources. Also it can help with maintaining the order of messages. Sub-directories will be created as needed. Profile pictures will be stored in the contact's directory.
 
   Default value is the empty string.
 
@@ -60,7 +77,7 @@
 	* `$title`: The human readable title of the group chat what was posted to. Local alias supplied by the buddy list takes precedence over the title supplied by the server.
 	* `$messageid`: The ID of the message.
 	* `$hash`: The file's SHA256 (useful for avoiding clashes and for de-duplication, not set for profile pictures).
-	* `$filename`: The sender-supplied file-name (only for Document messages and profile pictures, otherwise empty). Does not contain the extension.
+	* `$filename`: The sender-supplied file-name of a document. A photo, video, sticker or recording has none: it is named after the first words of its caption and the date, else as the phone names it, such as `IMG-20261130-3A8ED0B85CB1A30224BF`. Does not contain the extension.
 	* `$extension`: A file-name extension fitting the mime-type. Includes the dot.
 
   Example: `/var/run/purple/$remote/$filename$hash$extension`

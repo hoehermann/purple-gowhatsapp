@@ -180,6 +180,16 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		handler.log.Infof("Ignoring SenderKeyDistributionMessage.")
 		return
 	}
+	if child := message.GetAssociatedChildMessage().GetMessage(); child != nil {
+		// another form of a medium sent before, such as a photo in HD, or else a message of its own
+		// elsewhere than in Pidgin's window, such a form is shown as a message of its own
+		if pidgin_shows_media() && handler.handle_associated_media(message, child, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.Sender.ToNonAD().String(), info.ID, info.Timestamp) {
+			// not shown, but known, should a reaction or a deletion name it
+			handler.add_to_cache(child, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
+			return
+		}
+		message = child
+	}
 	isEdit := false
 	{
 		if pm := message.GetProtocolMessage(); pm != nil {

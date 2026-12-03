@@ -30,6 +30,7 @@ type Handler struct {
 	cachedMessages   []CachedMessage                               // for looking up reactions and quotes
 	pictureRequests  chan ProfilePictureRequest
 	httpClient       *http.Client // for executing picture requests
+	media            media_store  // media of received messages, until they are fetched
 }
 
 /*

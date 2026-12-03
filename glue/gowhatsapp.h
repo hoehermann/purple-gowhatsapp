@@ -71,7 +71,22 @@ int gowhatsapp_send_chat(PurpleConnection *pc, int id, const gchar *message, Pur
 
 // handle_attachment
 void gowhatsapp_handle_attachment(gowhatsapp_message_t *gwamsg);
+gboolean gowhatsapp_alias_fits_path(const char *alias);
+void gowhatsapp_attachment_aliases(gowhatsapp_message_t *gwamsg, const char **chat_alias, const char **buddy_alias, PurpleMessageFlags *flags);
+#ifndef WIN32
+void create_symlinks(PurpleAccount *account, const char *template, time_t timestamp, const char *hash, const char *filename, const char *extension, const char *remote, const char *sender, const char *chat_alias, const char *buddy_alias, const char *messageid, PurpleMessageFlags flags);
+#endif
 char * gowhatsapp_attachment_fill_template(const char *template, time_t timestamp, const char *hash, const char *filename, const char *extension, const char *remote, const char *sender, const char *title, const char *alias, const char *messageid, PurpleMessageFlags flags);
+
+// media (shown at once in Pidgin, fetched in the background)
+void gowhatsapp_media_init(PurplePlugin *plugin);
+void gowhatsapp_media_uninit(void);
+void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg);
+void gowhatsapp_media_fetched(gowhatsapp_message_t *gwamsg);
+void gowhatsapp_media_variant_added(gowhatsapp_message_t *gwamsg, gboolean old);
+void gowhatsapp_media_verdict(gowhatsapp_message_t *gwamsg);
+void gowhatsapp_media_dropped(gowhatsapp_message_t *gwamsg);
+GList *gowhatsapp_blist_node_menu(PurpleBlistNode *node);
 
 // send_file
 PurpleXfer * gowhatsapp_new_xfer(PurpleConnection *pc, const char *who);
