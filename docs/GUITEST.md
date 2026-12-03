@@ -47,8 +47,8 @@ own display. Such input is not a hand on the mouse, and whatever tool is used, l
   a key or a click, and capture single windows, never the whole screen, which shows whatever
   else is open.
 
-With X11's `xdotool`, for example, `click 3` is such a click; `xwd -root` takes screenshots
-without a grab, where ImageMagick's `import` grabs; and `xdotool search --onlyvisible --pid`
+With X11's `xdotool`, for example, `click 3` is such a click; `xwd -id <window>` captures one
+window without a grab, where ImageMagick's `import` grabs; and `xdotool search --onlyvisible --pid`
 finds a menu, as one of Pidgin's windows.
 
 ## Media
