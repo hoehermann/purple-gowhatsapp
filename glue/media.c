@@ -832,8 +832,18 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
     // logged with the picture, rather than its stand-in, once it is here; one here already is logged with it at once
     // Held from the log while the conversation is written to, as Pidgin writes a message flagged
     // PURPLE_MESSAGE_NO_LOG without its header (time, sender). A message opening its conversation
-    // cannot be held so: it is logged as it is shown, with its stand-in.
+    // could not be held so, logged as it was shown, with its stand-in: its conversation is opened
+    // first, as writing the message would.
     PurpleConversation *logged = find_conversation(account, gwamsg->remoteJid, gwamsg->isGroup);
+    // not for a sender purple's privacy turns away, whose message opens nothing
+    if (logged == NULL && (item->waits_picture || item->shown) && purple_privacy_check(account, gwamsg->isGroup ? gwamsg->senderJid : gwamsg->remoteJid)) {
+        if (gwamsg->isGroup) {
+            gowhatsapp_enter_group_chat(purple_account_get_connection(account), gwamsg->remoteJid, NULL);
+        } else {
+            purple_conversation_new(PURPLE_CONV_TYPE_IM, account, gwamsg->remoteJid);
+        }
+        logged = find_conversation(account, gwamsg->remoteJid, gwamsg->isGroup);
+    }
     item->log_pending = (item->waits_picture || item->shown) && logged != NULL && logged->logging;
     item->log_who_always = g_strdup(gwamsg->isGroup ? gwamsg->senderJid : gwamsg->remoteJid);
     item->sent = purple_strequal(purple_account_get_username(account), gwamsg->senderJid);
