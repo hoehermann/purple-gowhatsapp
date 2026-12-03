@@ -7,8 +7,9 @@
  * at once where the conversation downloads media automatically, else when the stand-in is clicked.
  * A video, a recording or a document gets a link instead, one for each form it can be had in.
  * Clicking a link, or a picture already downloaded, downloads its file if need be and opens it.
- * Files go where the file-naming template says, else into a directory of their own,
- * and are not downloaded again if they are there already.
+ * Files of every kind go where the file-naming template says, else into the plug-in's own
+ * directory, its cache, and are not downloaded again while they are anywhere the index of
+ * downloads knows (see media.go). Pictures only shown go into the cache whatever the template says.
  *
  * Other front-ends cannot write over a picture, nor handle links of this plug-in's own:
  * they get what handle_attachment.c gives them.
@@ -699,49 +700,6 @@ static void try_log(media_item *item) {
 }
 
 /*
- * Where pictures go when they are to be shown only, as "download to temporary location and show"
- * says: a directory of this plug-in's own, made when first needed and removed with what is in it
- * when the plug-in is unloaded. NULL if it cannot be made.
- */
-static char *temporary_directory = NULL;
-static char *temporary_path_template = NULL;
-
-static const char *temporary_template(void) {
-    if (temporary_path_template == NULL) {
-        GError *error = NULL;
-        temporary_directory = g_dir_make_tmp("whatsapp-media-XXXXXX", &error);
-        if (temporary_directory == NULL) {
-            purple_debug_warning(GOWHATSAPP_NAME, "No temporary directory for pictures: %s\n", error->message);
-            g_error_free(error);
-            return NULL;
-        }
-        temporary_path_template = g_build_filename(temporary_directory, "$filename$extension", NULL);
-    }
-    return temporary_path_template;
-}
-
-static void remove_temporary_directory(void) {
-    if (temporary_directory == NULL) {
-        return;
-    }
-    GDir *dir = g_dir_open(temporary_directory, 0, NULL);
-    if (dir != NULL) {
-        const char *name;
-        while ((name = g_dir_read_name(dir)) != NULL) {
-            char *path = g_build_filename(temporary_directory, name, NULL);
-            g_remove(path);
-            g_free(path);
-        }
-        g_dir_close(dir);
-    }
-    g_rmdir(temporary_directory);
-    g_free(temporary_directory);
-    g_free(temporary_path_template);
-    temporary_directory = NULL;
-    temporary_path_template = NULL;
-}
-
-/*
  * Shows a message with a medium, at once: its picture as a stand-in, its links, its caption.
  */
 void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
@@ -763,12 +721,13 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
     const char *chat_alias = NULL;
     const char *buddy_alias = NULL;
     gowhatsapp_attachment_aliases(gwamsg, &chat_alias, &buddy_alias, &item->flags);
-    gboolean temporary = (item->type == gowhatsapp_attachment_type_image || item->type == gowhatsapp_attachment_type_sticker) &&
+    // pictures to be shown only, as "download to temporary location and show" says, go where the
+    // file-naming template would not put them: into the plug-in's own directory, its cache, kept
+    // there as every file of it is, while wanted (see media.go)
+    gboolean shown_only = (item->type == gowhatsapp_attachment_type_image || item->type == gowhatsapp_attachment_type_sticker) &&
         purple_strequal(purple_account_get_string(account, GOWHATSAPP_HANDLE_IMAGES_OPTION, GOWHATSAPP_HANDLE_IMAGES_CHOICE_BOTH), GOWHATSAPP_HANDLE_IMAGES_CHOICE_INLINE);
-    const char *template = temporary ? temporary_template() : NULL;
-    if (template != NULL) {
-        // pictures only shown, in a temporary location: no links into it are made elsewhere
-    } else if ((template = purple_account_get_string(account, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_OPTION, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_DEFAULT)) && template[0]) {
+    const char *template = NULL;
+    if (!shown_only && (template = purple_account_get_string(account, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_OPTION, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_DEFAULT)) && template[0]) {
         item->template = g_strdup(template);
         item->timestamp = gwamsg->timestamp;
         item->filename = g_strdup(gwamsg->filename);
@@ -777,7 +736,7 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
         item->chat_alias = g_strdup(chat_alias);
         item->buddy_alias = g_strdup(buddy_alias);
     } else {
-        // no file-transfer dialog asking where each file goes: they go into a directory of their own
+        // no file-transfer dialog asking where each file goes: they go into the plug-in's own directory
         template = GOWHATSAPP_MEDIA_PATH_TEMPLATE_DEFAULT;
     }
     item->path = gowhatsapp_attachment_fill_template(template, gwamsg->timestamp, gwamsg->hash_hex, gwamsg->filename, gwamsg->extension, gwamsg->remoteJid, gwamsg->senderJid, chat_alias, buddy_alias, gwamsg->messageId, item->flags);
@@ -1315,7 +1274,6 @@ void gowhatsapp_media_uninit(void) {
         connect_source = 0;
     }
     gowhatsapp_pidgin_ui_uninit();
-    remove_temporary_directory();
 }
 
 #else

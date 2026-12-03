@@ -19,6 +19,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
@@ -236,9 +237,14 @@ func (store *media_store) end_fetch(key string) {
 }
 
 /*
- * The index of files downloaded, by their SHA-256, shared by all accounts:
+ * The index of files downloaded, of every kind, by their SHA-256, shared by all accounts:
  * a file already here, wherever it went, is not downloaded again.
  * One line per file: the hash in hex, the size and the path, separated by tabs.
+ *
+ * The plug-in's own directory, whatsapp-media in purple's, is its cache: a file there is
+ * taken off once it has not been wanted for media_cache_days, and its line with it. Each time
+ * one is wanted its times are set, so that this holds where access times are not kept. Files
+ * the file-naming template puts elsewhere are the user's: found here, but never taken off.
  */
 type indexed_file struct {
 	length uint64
@@ -248,16 +254,119 @@ type indexed_file struct {
 type media_index struct {
 	mutex  sync.Mutex
 	path   string
+	cache  string
 	loaded bool
 	files  map[string]indexed_file
 }
 
 var downloaded_media media_index
 
+const media_cache_days = 30
+
+var media_pruning sync.Once
+
 func (index *media_index) set_directory(purple_user_dir string) {
 	index.mutex.Lock()
-	defer index.mutex.Unlock()
 	index.path = filepath.Join(purple_user_dir, "whatsmeow-media.index")
+	index.cache = filepath.Join(purple_user_dir, "whatsapp-media")
+	index.mutex.Unlock()
+	// once for all accounts, at the first login and daily after
+	media_pruning.Do(func() {
+		go func() {
+			for {
+				index.prune()
+				time.Sleep(24 * time.Hour)
+			}
+		}()
+	})
+}
+
+// in_cache tells whether a path is in the plug-in's own directory
+func (index *media_index) in_cache(path string) bool {
+	relative, err := filepath.Rel(index.cache, filepath.Clean(path))
+	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+// wanted marks a file of the cache as wanted now
+func (index *media_index) wanted(path string) {
+	if index.in_cache(path) {
+		now := time.Now()
+		os.Chtimes(path, now, now)
+	}
+}
+
+/*
+ * prune takes off the files of the cache not wanted for media_cache_days, indexed or not, and
+ * the directories they leave empty, then writes the index anew without the files gone.
+ */
+func (index *media_index) prune() {
+	index.mutex.Lock()
+	cache := index.cache
+	index.mutex.Unlock()
+	if cache == "" {
+		return
+	}
+	oldest := time.Now().AddDate(0, 0, -media_cache_days)
+	var directories []string
+	emptied := make(map[string]bool)
+	filepath.WalkDir(cache, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, info_err := entry.Info()
+		if info_err != nil || path == cache {
+			return nil
+		}
+		if entry.IsDir() {
+			directories = append(directories, path)
+			if info.ModTime().Before(oldest) {
+				emptied[path] = true
+			}
+		} else if info.ModTime().Before(oldest) && os.Remove(path) == nil {
+			emptied[filepath.Dir(path)] = true
+		}
+		return nil
+	})
+	// the deepest first, so that one emptied empties its parent; one not empty stays, and one
+	// neither old nor emptied here may have just been made for a download
+	for i := len(directories) - 1; i >= 0; i-- {
+		if emptied[directories[i]] && os.Remove(directories[i]) == nil {
+			emptied[filepath.Dir(directories[i])] = true
+		}
+	}
+	index.mutex.Lock()
+	defer index.mutex.Unlock()
+	if !index.loaded {
+		index.load()
+	}
+	for hash, indexed := range index.files {
+		if _, err := os.Lstat(indexed.path); err != nil {
+			delete(index.files, hash)
+		}
+	}
+	index.save()
+}
+
+// save writes the index anew, one line per file known, in place of the one added to line by line
+func (index *media_index) save() {
+	partial := index.path + ".new"
+	file, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	writer := bufio.NewWriter(file)
+	for hash, indexed := range index.files {
+		fmt.Fprintf(writer, "%s\t%d\t%s\n", hash, indexed.length, strconv.Quote(indexed.path))
+	}
+	err = writer.Flush()
+	if close_err := file.Close(); err == nil {
+		err = close_err
+	}
+	if err != nil {
+		os.Remove(partial)
+		return
+	}
+	os.Rename(partial, index.path)
 }
 
 func (index *media_index) load() {
@@ -314,6 +423,7 @@ func (index *media_index) find(sha256_hex string, length uint64) string {
 		}
 		return ""
 	}
+	index.wanted(indexed.path)
 	return indexed.path
 }
 

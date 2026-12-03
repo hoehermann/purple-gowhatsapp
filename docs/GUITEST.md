@@ -29,8 +29,9 @@ The variants are `o`, the file as sent (in standard quality, if one in HD follow
 sent in HD, `c`, a cover bigger than the thumbnail, and `v0`, `v1`... a video's other encodings.
 
 Downloaded files go where the account's file-naming template says, or, without one, into
-`~/.purple/whatsapp-media/<chat>/`. Each is listed, by its SHA-256, in
-`~/.purple/whatsmeow-media.index`.
+`~/.purple/whatsapp-media/<chat>/`, the plug-in's cache; pictures only shown go into the cache
+whatever the template says. Each is listed, by its SHA-256, in `~/.purple/whatsmeow-media.index`,
+and not downloaded again while it is there.
 
 ## Driving Pidgin with synthetic input
 
@@ -249,3 +250,20 @@ with it on. Have a file manager and an image editor (GIMP, say) open.
   first: the note next to its link says "not given: ask again to have it anyway".
 
 Since: saving, copying and dragging a picture gave the picture shown, not the file sent.
+
+### P15. The cache
+
+With no file-naming template, receive a photo and a document, click both; then, with
+`touch -d '40 days ago'`, age the document's file in `~/.purple/whatsapp-media/<chat>/`, and a file
+the template put elsewhere (from an account that has one), and restart Pidgin.
+
+* The photo's file shows today's time after each showing or click: wanted, it is marked so.
+* After the restart (the first login prunes; then once a day) the aged document is gone from the
+  cache, with its directory if that is left empty, and its line from the index; the photo stays.
+  The aged file outside the cache stays: the template's files are the user's.
+* Its link, clicked, downloads it again into the cache.
+* With "How to handle images" set to "download to temporary location and show", a photo goes into
+  the cache too; after a restart it is shown at once, not downloaded again.
+
+Since: pictures only shown went into a temporary directory, taken off when Pidgin quit, and were
+downloaded again after each restart; nothing in the cache was ever taken off.
