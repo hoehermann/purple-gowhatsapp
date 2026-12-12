@@ -181,6 +181,12 @@ static void mute_changed(PurpleAccount *account, const char *chat, const char *w
 static gboolean connect_signals(gpointer plugin) {
     connect_source = 0;
     purple_signal_connect(p_pidgin_conversations_get_handle(), "chat-nick-clicked", plugin, PURPLE_CALLBACK(nick_clicked), NULL);
+    // GTK's widgets may not have their signals yet as the plug-in loads, either
+    show_signal = g_signal_lookup("show", p_gtk_widget_get_type());
+    show_hook = show_signal ? g_signal_add_emission_hook(show_signal, 0, menu_shown, NULL, NULL) : 0;
+    if (show_hook == 0) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Cannot add to the menus of groups' members: GTK's \"show\" is not found\n");
+    }
     return FALSE;
 }
 
@@ -215,8 +221,6 @@ void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
     }
     menu_handle = plugin;
     connect_source = g_idle_add(connect_signals, plugin);
-    show_signal = g_signal_lookup("show", p_gtk_widget_get_type());
-    show_hook = show_signal ? g_signal_add_emission_hook(show_signal, 0, menu_shown, NULL, NULL) : 0;
     gowhatsapp_member_mute_changed = mute_changed;
 }
 
