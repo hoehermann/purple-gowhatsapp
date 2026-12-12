@@ -165,15 +165,19 @@ static void invite_declined(gpointer data, int action) {
  * joined, or what went wrong told.
  */
 void gowhatsapp_handle_invite(PurpleConnection *pc, gowhatsapp_message_t *gwamsg) {
-    if (gwamsg->subtype == 0) {
+    if (gwamsg->subtype == 0 || gwamsg->subtype == 3) {
+        // as tdlib-purple asks: the members under the question, Cancel the default
         invite_request *request = g_new0(invite_request, 1);
         request->account = gwamsg->account;
         request->code = g_strdup(gwamsg->text);
-        char *question = g_strdup_printf("Join the group \"%s\"?", gwamsg->name ? gwamsg->name : gwamsg->remoteJid);
-        if (purple_request_action(pc, "WhatsApp", question, "You were invited to it by a link.", 0, gwamsg->account, NULL, NULL,
-                                  request, 2, "_Join", PURPLE_CALLBACK(invite_accepted), "_Cancel", PURPLE_CALLBACK(invite_declined)) == NULL) {
+        char *question = g_strdup_printf("Join %s?", gwamsg->name ? gwamsg->name : gwamsg->remoteJid);
+        char *members = gwamsg->messageId != NULL ? g_strdup_printf("%s members", gwamsg->messageId) : NULL;
+        if (purple_request_action(pc, "WhatsApp", question, members, 1, gwamsg->account, NULL, NULL,
+                                  request, 2, gwamsg->subtype == 3 ? "_Ask to join" : "_Join", PURPLE_CALLBACK(invite_accepted),
+                                  "_Cancel", PURPLE_CALLBACK(invite_declined)) == NULL) {
             invite_declined(request, 1);
         }
+        g_free(members);
         g_free(question);
     } else if (gwamsg->subtype == 1) {
         // the participants as the join found them: else looked up

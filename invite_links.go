@@ -9,6 +9,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"go.mau.fi/whatsmeow/types"
 )
@@ -30,7 +31,16 @@ func gowhatsapp_go_follow_invite(account *PurpleAccount, code *C.char) {
 			purple_invite(handler.account, 2, "", "", fmt.Sprintf("The invitation cannot be looked up: %v", err), nil)
 			return
 		}
-		purple_invite(handler.account, 0, group.JID.ToNonAD().String(), group.Name, invite, nil)
+		// asking to join, where admins approve those joining (3)
+		stage := 0
+		if group.GroupMembershipApprovalMode.IsJoinApprovalRequired {
+			stage = 3
+		}
+		members := group.ParticipantCount
+		if members == 0 {
+			members = len(group.Participants)
+		}
+		purple_invite_members(handler.account, stage, group.JID.ToNonAD().String(), group.Name, invite, members)
 	}()
 }
 
@@ -60,8 +70,27 @@ func gowhatsapp_go_join_invite(account *PurpleAccount, code *C.char) {
 	}()
 }
 
+// an invitation looked up, with its group's number of members, told as the message's ID
+func purple_invite_members(account *PurpleAccount, stage int, remoteJid string, name string, text string, members int) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_invite),
+		subtype:   C.char(stage),
+		text:      C.CString(text),
+		remoteJid: C.CString(remoteJid),
+	}
+	if name != "" {
+		cmessage.name = C.CString(name)
+	}
+	if members > 0 {
+		cmessage.messageId = C.CString(strconv.Itoa(members))
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
 /*
- * An invitation's progress, for purple: looked up (0), asking to join the group; joined (1), its
+ * An invitation's progress, for purple: looked up (0, or 3 if admins approve those joining),
+ * asking to join the group, the number of members, if known, as the message's ID; joined (1), its
  * conversation entered, with the participants if known; or failed (2), the text saying why.
  */
 func purple_invite(account *PurpleAccount, stage int, remoteJid string, name string, text string, participants []types.GroupParticipant) {
