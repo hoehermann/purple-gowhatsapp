@@ -236,3 +236,43 @@ int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who
     }
     return 0;
 }
+
+/*
+ * /mute and /unmute, as libpurple's commands (as tdlib-purple has them): the same as ?mute and
+ * ?unmute, which stay for front-ends passing text only, as protocol bridges do.
+ */
+static PurpleCmdId mute_cmd = 0;
+static PurpleCmdId unmute_cmd = 0;
+
+static PurpleCmdRet mute_command(PurpleConversation *conv, const gchar *cmd, gchar **args, gchar **error, void *data) {
+    PurpleAccount *account = purple_conversation_get_account(conv);
+    gboolean is_group = purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT;
+    const gchar *who = is_group ? purple_conversation_get_data(conv, "name") : purple_conversation_get_name(conv);
+    if (who == NULL) {
+        return PURPLE_CMD_RET_FAILED;
+    }
+    gchar *message = g_strdup_printf("?%s %s", cmd, args != NULL && args[0] != NULL ? args[0] : "");
+    g_strstrip(message);
+    execute_command_mute(account, message, who, conv, GPOINTER_TO_INT(data));
+    g_free(message);
+    return PURPLE_CMD_RET_OK;
+}
+
+void gowhatsapp_mute_commands_init(void) {
+    PurpleCmdFlag flags = PURPLE_CMD_FLAG_CHAT | PURPLE_CMD_FLAG_IM | PURPLE_CMD_FLAG_PRPL_ONLY | PURPLE_CMD_FLAG_ALLOW_WRONG_ARGS;
+    mute_cmd = purple_cmd_register("mute", "s", PURPLE_CMD_P_PRPL, flags, GOWHATSAPP_PRPL_ID, mute_command,
+        "mute [mentions] [MEMBER] [here]: mutes a member of the group, or the member's mentions of you, everywhere or here only; alone, tells who is muted here. In a buddy's conversation, mutes the buddy.", GINT_TO_POINTER(TRUE));
+    unmute_cmd = purple_cmd_register("unmute", "s", PURPLE_CMD_P_PRPL, flags, GOWHATSAPP_PRPL_ID, mute_command,
+        "unmute [mentions] [MEMBER] [here]: undoes /mute.", GINT_TO_POINTER(FALSE));
+}
+
+void gowhatsapp_mute_commands_uninit(void) {
+    if (mute_cmd != 0) {
+        purple_cmd_unregister(mute_cmd);
+        mute_cmd = 0;
+    }
+    if (unmute_cmd != 0) {
+        purple_cmd_unregister(unmute_cmd);
+        unmute_cmd = 0;
+    }
+}

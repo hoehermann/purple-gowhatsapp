@@ -106,3 +106,5 @@ enum gowhatsapp_command {
 };
 enum gowhatsapp_command is_command(const char *message);
 int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who, PurpleConversation *conv);
+void gowhatsapp_mute_commands_init(void);
+void gowhatsapp_mute_commands_uninit(void);
