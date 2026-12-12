@@ -94,7 +94,33 @@ static void write_notice(PurpleConversation *conv, const gchar *text) {
     }
 }
 
-// a group's member by name: by alias (any case), by number, or as listed
+// a name compared as people write it: in any case, spaces or not
+static gchar *name_key(const char *name) {
+    gchar *folded = g_utf8_casefold(name, -1);
+    GString *key = g_string_new(NULL);
+    for (const gchar *c = folded; *c != '\0'; c = g_utf8_next_char(c)) {
+        gunichar u = g_utf8_get_char(c);
+        if (!g_unichar_isspace(u)) {
+            g_string_append_unichar(key, u);
+        }
+    }
+    g_free(folded);
+    return g_string_free(key, FALSE);
+}
+
+static gboolean names_match(const char *alias, const char *name) {
+    if (alias == NULL) {
+        return FALSE;
+    }
+    gchar *a = name_key(alias);
+    gchar *b = name_key(name);
+    gboolean same = purple_strequal(a, b);
+    g_free(a);
+    g_free(b);
+    return same;
+}
+
+// a group's member by name: by alias (any case, spaces or not), by number, or as listed
 static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
     PurpleConvChat *chat = purple_conversation_get_chat_data(conv);
     for (GList *m = chat != NULL ? purple_conv_chat_get_users(chat) : NULL; m != NULL; m = m->next) {
@@ -103,8 +129,7 @@ static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
         const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member->alias;
         gchar *number = g_strndup(member->name, strcspn(member->name, "@"));
         gboolean found = purple_strequal(member->name, name) || purple_strequal(number, name) ||
-                         (alias != NULL && g_ascii_strcasecmp(alias, name) == 0) ||
-                         (member->alias != NULL && g_ascii_strcasecmp(member->alias, name) == 0);
+                         names_match(alias, name) || names_match(member->alias, name);
         g_free(number);
         if (found) {
             return member->name;
