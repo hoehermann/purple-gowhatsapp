@@ -120,14 +120,14 @@ static void conversation_created(PurpleConversation *conv, gpointer data) {
 }
 
 /*
- * A message mentioning the user, or answering one of the user's, sounds even in a group whose sounds
- * are off, as the phone alerts of one in a muted group: Pidgin's own sound for it keeps to the
- * group's switch, so it is played here, as Pidgin would, but for the tab being looked at.
+ * The group's sounds put off for one message of a muted member, and put back once it is shown: in
+ * an idle, as libpurple tells of a chat's message received before writing it, so before its sound
+ * and the tab's unseen state; and so also for a message another plug-in cancels.
  */
-// the group's sounds put off for one message of a muted member, to be put back as it is shown
 #define SOUNDS_HELD_KEY "gowhatsapp-sounds-held"
+static guint sounds_back_source = 0;
 
-static void sounds_back(PurpleConversation *conv) {
+static void conv_sounds_back(PurpleConversation *conv) {
     PidginConversation *gtkconv = pidgin_chat(conv);
     if (gtkconv != NULL && purple_conversation_get_data(conv, SOUNDS_HELD_KEY) != NULL) {
         purple_conversation_set_data(conv, SOUNDS_HELD_KEY, NULL);
@@ -135,12 +135,26 @@ static void sounds_back(PurpleConversation *conv) {
     }
 }
 
+static gboolean sounds_back(gpointer data) {
+    sounds_back_source = 0;
+    for (GList *c = purple_get_chats(); c != NULL; c = c->next) {
+        conv_sounds_back(c->data);
+    }
+    return FALSE;
+}
+
+/*
+ * A message mentioning the user, or answering one of the user's, sounds even in a group whose sounds
+ * are off, as the phone alerts of one in a muted group: Pidgin's own sound for it keeps to the
+ * group's switch, so it is played here, as Pidgin would, but for the tab being looked at.
+ */
 static gboolean receiving_chat_msg(PurpleAccount *account, char **sender, char **message, PurpleConversation *conv, PurpleMessageFlags *flags, gpointer data) {
     PidginConversation *gtkconv = pidgin_chat(conv);
     if (gtkconv == NULL || !is_ours(account)) {
         return FALSE;
     }
-    sounds_back(conv);
+    // the next message, come before the idle, finds them as they were
+    conv_sounds_back(conv);
     const char *name = purple_conversation_get_name(conv);
     set_sounds(account, name, SOUNDS_KEEP);
     // a muted member's message neither sounds nor alerts the tray, as a muted group's: but for one
@@ -151,17 +165,15 @@ static gboolean receiving_chat_msg(PurpleAccount *account, char **sender, char *
     if (*sender != NULL && gtkconv->make_sound && gowhatsapp_member_muted(account, name, *sender)) {
         gtkconv->make_sound = FALSE;
         purple_conversation_set_data(conv, SOUNDS_HELD_KEY, GINT_TO_POINTER(1));
+        if (sounds_back_source == 0) {
+            sounds_back_source = g_idle_add(sounds_back, NULL);
+        }
     }
     if ((*flags & PURPLE_MESSAGE_NICK) && !gtkconv->make_sound &&
         !(purple_conversation_has_focus(conv) && !purple_prefs_get_bool(PIDGIN_PREFS_ROOT "/sound/conv_focus"))) {
         purple_sound_play_event(PURPLE_SOUND_CHAT_NICK, account);
     }
     return FALSE;
-}
-
-// after Pidgin's sound for the message, and the tray told of it
-static void received_chat_msg(PurpleAccount *account, char *sender, char *message, PurpleConversation *conv, PurpleMessageFlags flags, gpointer data) {
-    sounds_back(conv);
 }
 
 static void conversation_updated(PurpleConversation *conv, PurpleConvUpdateType type, gpointer data) {
@@ -214,8 +226,6 @@ static gboolean connect_signals(gpointer plugin) {
     void *conversations = purple_conversations_get_handle();
     purple_signal_connect(conversations, "conversation-created", plugin, PURPLE_CALLBACK(conversation_created), NULL);
     purple_signal_connect(conversations, "receiving-chat-msg", plugin, PURPLE_CALLBACK(receiving_chat_msg), NULL);
-    // after Pidgin's own sound for it
-    purple_signal_connect_priority(conversations, "received-chat-msg", plugin, PURPLE_CALLBACK(received_chat_msg), NULL, PURPLE_SIGNAL_PRIORITY_HIGHEST);
     purple_signal_connect(conversations, "conversation-updated", plugin, PURPLE_CALLBACK(conversation_updated), NULL);
     purple_signal_connect(purple_blist_get_handle(), "blist-node-extended-menu", plugin, PURPLE_CALLBACK(extended_menu), NULL);
     return FALSE;
@@ -247,6 +257,10 @@ void gowhatsapp_pidgin_tray_uninit(void) {
     if (connect_source != 0) {
         g_source_remove(connect_source);
         connect_source = 0;
+    }
+    if (sounds_back_source != 0) {
+        g_source_remove(sounds_back_source);
+        sounds_back(NULL);
     }
     tray_handle = NULL;
 }
