@@ -23,6 +23,10 @@ add_library(${TARGET_NAME} SHARED
     "edit.c"
     "pidgin_edit.c"
     "pidgin_edit.h"
+    "member_mute.c"
+    "member_mute.h"
+    "pidgin_member_menu.c"
+    "pidgin_member_menu.h"
     "pidgin_tray.c"
     "pidgin_tray.h"
 )

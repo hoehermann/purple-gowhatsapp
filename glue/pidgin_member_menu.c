@@ -1,0 +1,235 @@
+#include "pidgin_member_menu.h"
+#include "gowhatsapp.h"
+#include "member_mute.h"
+
+#ifdef GOWHATSAPP_PIDGIN_UI
+
+#include <gmodule.h>
+#include <gtkconv.h>
+#include <gtkconvwin.h>
+
+/*
+ * Pidgin makes a member's menu as the right button is pressed on the member, just after telling
+ * of it (chat-nick-clicked), and shows it: the member so told is kept until then, and the menu
+ * shown next, a popup of its own (not a submenu), gets the submenu at its end. Forgotten once
+ * Pidgin is done with the press, in case no menu came.
+ */
+
+static void *(*p_pidgin_conversations_get_handle)(void);
+static PurpleConversationUiOps *(*p_pidgin_conversations_get_conv_ui_ops)(void);
+static PidginConversation *(*p_pidgin_conv_window_get_active_gtkconv)(const PidginWindow *win);
+static GType (*p_gtk_widget_get_type)(void);
+static GType (*p_gtk_menu_get_type)(void);
+static GtkWidget *(*p_gtk_menu_get_attach_widget)(GtkMenu *menu);
+static GtkWidget *(*p_gtk_menu_new)(void);
+static GtkWidget *(*p_gtk_menu_item_new_with_label)(const gchar *label);
+static GtkWidget *(*p_gtk_check_menu_item_new_with_label)(const gchar *label);
+static void (*p_gtk_check_menu_item_set_active)(GtkCheckMenuItem *item, gboolean is_active);
+static gboolean (*p_gtk_check_menu_item_get_active)(GtkCheckMenuItem *item);
+static GtkWidget *(*p_gtk_separator_menu_item_new)(void);
+static void (*p_gtk_menu_item_set_submenu)(GtkMenuItem *menu_item, GtkWidget *submenu);
+static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *child);
+static void (*p_gtk_widget_show_all)(GtkWidget *widget);
+
+#define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
+
+static void *menu_handle = NULL;
+static guint show_signal = 0;
+static gulong show_hook = 0;
+
+// the member whose menu is being made
+static struct {
+    PurpleAccount *account;
+    char *chat;
+    char *who;
+    char *alias;
+    guint forget;
+} pending = {NULL, NULL, NULL, NULL, 0};
+
+static void forget_pending(void) {
+    g_free(pending.chat);
+    g_free(pending.who);
+    g_free(pending.alias);
+    pending.account = NULL;
+    pending.chat = pending.who = pending.alias = NULL;
+}
+
+static gboolean forget_pending_later(gpointer data) {
+    pending.forget = 0;
+    forget_pending();
+    return FALSE;
+}
+
+// a switch: whose, and which
+typedef struct {
+    PurpleAccount *account;
+    char *chat;
+    char *who;
+    member_mute mute;
+} mute_switch;
+
+static void mute_switch_free(gpointer data, GClosure *closure) {
+    mute_switch *sw = data;
+    g_free(sw->chat);
+    g_free(sw->who);
+    g_free(sw);
+}
+
+static void mute_toggled(GtkCheckMenuItem *item, gpointer data) {
+    mute_switch *sw = data;
+    gowhatsapp_member_mute_set(sw->account, sw->chat, sw->who, sw->mute, p_gtk_check_menu_item_get_active(item));
+}
+
+// whether added: only if the setting can be kept
+static gboolean add_switch(GtkWidget *submenu, member_mute mute, const char *format) {
+    if (!gowhatsapp_member_mute_possible(pending.account, pending.chat, pending.who, mute)) {
+        return FALSE;
+    }
+    char *label = g_strdup_printf(format, pending.alias);
+    GtkWidget *item = p_gtk_check_menu_item_new_with_label(label);
+    g_free(label);
+    p_gtk_check_menu_item_set_active((GtkCheckMenuItem *)item, gowhatsapp_member_mute_get(pending.account, pending.chat, pending.who, mute));
+    mute_switch *sw = g_new0(mute_switch, 1);
+    sw->account = pending.account;
+    sw->chat = g_strdup(pending.chat);
+    sw->who = g_strdup(pending.who);
+    sw->mute = mute;
+    g_signal_connect_data(item, "toggled", G_CALLBACK(mute_toggled), sw, mute_switch_free, 0);
+    p_gtk_menu_shell_append((GtkMenuShell *)submenu, item);
+    return TRUE;
+}
+
+static gboolean menu_shown(GSignalInvocationHint *hint, guint count, const GValue *params, gpointer data) {
+    GObject *widget = count > 0 ? g_value_get_object(&params[0]) : NULL;
+    if (pending.who == NULL || widget == NULL ||
+        !g_type_check_instance_is_a((GTypeInstance *)widget, p_gtk_menu_get_type()) ||
+        p_gtk_menu_get_attach_widget((GtkMenu *)widget) != NULL) {
+        return TRUE;
+    }
+    GtkWidget *menu = (GtkWidget *)widget;
+    GtkWidget *submenu = p_gtk_menu_new();
+    gboolean any = add_switch(submenu, MEMBER_MUTED, "Mute %s");
+    any |= add_switch(submenu, MEMBER_MUTED_HERE, "Mute %s in this group");
+    any |= add_switch(submenu, MEMBER_MENTIONS_MUTED, "Mute mentions by %s");
+    any |= add_switch(submenu, MEMBER_MENTIONS_MUTED_HERE, "Mute mentions by %s in this group");
+    forget_pending();
+    if (!any) {
+        g_object_ref_sink(submenu);
+        g_object_unref(submenu);
+        return TRUE;
+    }
+    GtkWidget *separator = p_gtk_separator_menu_item_new();
+    GtkWidget *item = p_gtk_menu_item_new_with_label("Mute");
+    p_gtk_menu_item_set_submenu((GtkMenuItem *)item, submenu);
+    p_gtk_menu_shell_append((GtkMenuShell *)menu, separator);
+    p_gtk_menu_shell_append((GtkMenuShell *)menu, item);
+    p_gtk_widget_show_all(separator);
+    p_gtk_widget_show_all(item);
+    return TRUE;
+}
+
+static gboolean nick_clicked(PurpleConversation *conv, const char *who, guint button, gpointer data) {
+    PurpleAccount *account = conv != NULL ? purple_conversation_get_account(conv) : NULL;
+    if (button != 3 || who == NULL || account == NULL ||
+        !purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID) ||
+        purple_conversation_get_type(conv) != PURPLE_CONV_TYPE_CHAT) {
+        return FALSE;
+    }
+    PurpleConvChat *chat = PURPLE_CONV_CHAT(conv);
+    if (purple_strequal(purple_conv_chat_get_nick(chat), who)) {
+        return FALSE;
+    }
+    forget_pending();
+    pending.account = account;
+    pending.chat = g_strdup(purple_conversation_get_name(conv));
+    pending.who = g_strdup(who);
+    PurpleBuddy *buddy = purple_find_buddy(account, who);
+    PurpleConvChatBuddy *member = purple_conv_chat_cb_find(chat, who);
+    const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member != NULL ? member->alias : NULL;
+    pending.alias = g_strdup(alias != NULL && *alias != '\0' ? alias : who);
+    if (pending.forget == 0) {
+        pending.forget = g_idle_add(forget_pending_later, NULL);
+    }
+    return FALSE;
+}
+
+// the buddy muted everywhere: its conversation's sounds, if open, as Pidgin's switch there has them
+static void mute_changed(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
+    if (mute != MEMBER_MUTED) {
+        return;
+    }
+    PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, who, account);
+    if (conv == NULL || purple_conversation_get_ui_ops(conv) != p_pidgin_conversations_get_conv_ui_ops()) {
+        return;
+    }
+    PidginConversation *gtkconv = PIDGIN_CONVERSATION(conv);
+    gboolean on = !gowhatsapp_member_mute_get(account, chat, who, MEMBER_MUTED);
+    if (gtkconv->make_sound != on) {
+        gtkconv->make_sound = on;
+        PidginWindow *win = gtkconv->win;
+        if (win != NULL && win->menu.sounds != NULL && p_pidgin_conv_window_get_active_gtkconv(win) == gtkconv) {
+            p_gtk_check_menu_item_set_active((GtkCheckMenuItem *)win->menu.sounds, on);
+        }
+    }
+}
+
+void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
+    if (!purple_strequal(purple_core_get_ui(), "gtk-gaim") || menu_handle != NULL) {
+        return;
+    }
+    GModule *self = g_module_open(NULL, 0);
+    if (self == NULL) {
+        return;
+    }
+    gboolean found =
+        LOOK_UP(self, pidgin_conversations_get_handle) &&
+        LOOK_UP(self, pidgin_conversations_get_conv_ui_ops) &&
+        LOOK_UP(self, pidgin_conv_window_get_active_gtkconv) &&
+        LOOK_UP(self, gtk_widget_get_type) &&
+        LOOK_UP(self, gtk_menu_get_type) &&
+        LOOK_UP(self, gtk_menu_get_attach_widget) &&
+        LOOK_UP(self, gtk_menu_new) &&
+        LOOK_UP(self, gtk_menu_item_new_with_label) &&
+        LOOK_UP(self, gtk_check_menu_item_new_with_label) &&
+        LOOK_UP(self, gtk_check_menu_item_set_active) &&
+        LOOK_UP(self, gtk_check_menu_item_get_active) &&
+        LOOK_UP(self, gtk_separator_menu_item_new) &&
+        LOOK_UP(self, gtk_menu_item_set_submenu) &&
+        LOOK_UP(self, gtk_menu_shell_append) &&
+        LOOK_UP(self, gtk_widget_show_all);
+    g_module_close(self);
+    if (!found) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Cannot add to the menus of groups' members: some of Pidgin or GTK is not found\n");
+        return;
+    }
+    menu_handle = plugin;
+    purple_signal_connect(p_pidgin_conversations_get_handle(), "chat-nick-clicked", plugin, PURPLE_CALLBACK(nick_clicked), NULL);
+    show_signal = g_signal_lookup("show", p_gtk_widget_get_type());
+    show_hook = show_signal ? g_signal_add_emission_hook(show_signal, 0, menu_shown, NULL, NULL) : 0;
+    gowhatsapp_member_mute_changed = mute_changed;
+}
+
+// its signals are disconnected as the plug-in unloads, all at once
+void gowhatsapp_pidgin_member_menu_uninit(void) {
+    if (show_hook != 0) {
+        g_signal_remove_emission_hook(show_signal, show_hook);
+        show_hook = 0;
+    }
+    if (pending.forget != 0) {
+        g_source_remove(pending.forget);
+        pending.forget = 0;
+    }
+    forget_pending();
+    gowhatsapp_member_mute_changed = NULL;
+    menu_handle = NULL;
+}
+
+#else
+
+void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
+}
+
+void gowhatsapp_pidgin_member_menu_uninit(void) {
+}
+
+#endif

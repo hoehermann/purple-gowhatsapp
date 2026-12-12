@@ -100,7 +100,9 @@ enum gowhatsapp_command {
     GOWHATSAPP_COMMAND_CONTACTS,
     GOWHATSAPP_COMMAND_PARTICIPANTS,
     GOWHATSAPP_COMMAND_PRESENCE,
-    GOWHATSAPP_COMMAND_LOGOUT
+    GOWHATSAPP_COMMAND_LOGOUT,
+    GOWHATSAPP_COMMAND_MUTE,
+    GOWHATSAPP_COMMAND_UNMUTE
 };
 enum gowhatsapp_command is_command(const char *message);
 int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who, PurpleConversation *conv);

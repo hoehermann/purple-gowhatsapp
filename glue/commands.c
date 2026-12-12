@@ -1,5 +1,6 @@
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
+#include "member_mute.h"
 
 /*
  * These functions implement some irc-style commands for advanced use in protocol bridges like Spectrum.
@@ -24,6 +25,10 @@ enum gowhatsapp_command is_command(const char *message) {
             return GOWHATSAPP_COMMAND_PRESENCE;
         } else if (g_str_has_prefix(message, "?logout")) {
             return GOWHATSAPP_COMMAND_LOGOUT;
+        } else if (purple_strequal(message, "?mute") || g_str_has_prefix(message, "?mute ")) {
+            return GOWHATSAPP_COMMAND_MUTE;
+        } else if (purple_strequal(message, "?unmute") || g_str_has_prefix(message, "?unmute ")) {
+            return GOWHATSAPP_COMMAND_UNMUTE;
         }
     }
     return GOWHATSAPP_COMMAND_NONE;
@@ -83,6 +88,98 @@ static void conversation_write_versions(PurpleAccount *account, const gchar *who
     g_free(msg);
 }
 
+static void write_notice(PurpleConversation *conv, const gchar *text) {
+    if (conv != NULL) {
+        purple_conversation_write(conv, NULL, text, PURPLE_MESSAGE_SYSTEM | PURPLE_MESSAGE_NO_LOG, time(NULL));
+    }
+}
+
+// a group's member by name: by alias (any case), by number, or as listed
+static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
+    PurpleConvChat *chat = purple_conversation_get_chat_data(conv);
+    for (GList *m = chat != NULL ? purple_conv_chat_get_users(chat) : NULL; m != NULL; m = m->next) {
+        PurpleConvChatBuddy *member = m->data;
+        PurpleBuddy *buddy = purple_find_buddy(purple_conversation_get_account(conv), member->name);
+        const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member->alias;
+        gchar *number = g_strndup(member->name, strcspn(member->name, "@"));
+        gboolean found = purple_strequal(member->name, name) || purple_strequal(number, name) ||
+                         (alias != NULL && g_ascii_strcasecmp(alias, name) == 0) ||
+                         (member->alias != NULL && g_ascii_strcasecmp(member->alias, name) == 0);
+        g_free(number);
+        if (found) {
+            return member->name;
+        }
+    }
+    return NULL;
+}
+
+static const char *mute_described(member_mute mute) {
+    switch (mute) {
+    case MEMBER_MUTED: return "muted everywhere";
+    case MEMBER_MUTED_HERE: return "muted in this group";
+    case MEMBER_MENTIONS_MUTED: return "mentions muted everywhere";
+    case MEMBER_MENTIONS_MUTED_HERE: return "mentions muted in this group";
+    }
+    return "";
+}
+
+/*
+ * ?mute [mentions] [MEMBER] [here], and ?unmute so: in a group, the member (by name or number), or
+ * the member's mentions of the user, muted everywhere (a buddy only), or with "here" in this group
+ * only; in a buddy's conversation, the buddy, everywhere. ?mute alone tells what is muted there.
+ */
+static int execute_command_mute(PurpleAccount *account, const gchar *message, const gchar *who, PurpleConversation *conv, gboolean on) {
+    gboolean is_group = conv != NULL && purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT;
+    if (conv == NULL) {
+        conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, who, account);
+    }
+    gchar *rest = g_strstrip(g_strdup(strchr(message, ' ') != NULL ? strchr(message, ' ') : ""));
+    gboolean mentions = FALSE;
+    gboolean here = FALSE;
+    if (g_str_has_prefix(rest, "mentions") && (rest[8] == '\0' || rest[8] == ' ')) {
+        mentions = TRUE;
+        memmove(rest, rest + 8, strlen(rest + 8) + 1);
+        g_strstrip(rest);
+    }
+    if (is_group && (purple_strequal(rest, "here") || g_str_has_suffix(rest, " here"))) {
+        here = TRUE;
+        rest[strlen(rest) - 4] = '\0';
+        g_strstrip(rest);
+    }
+    const gchar *chat = is_group ? who : NULL;
+    const gchar *member = is_group ? (*rest != '\0' ? find_member(conv, rest) : NULL) : who;
+    gchar *notice = NULL;
+    if (on && !mentions && !here && *rest == '\0' && is_group) {
+        // what is muted in the group
+        GString *muted = g_string_new(NULL);
+        PurpleConvChat *conv_chat = purple_conversation_get_chat_data(conv);
+        for (GList *m = conv_chat != NULL ? purple_conv_chat_get_users(conv_chat) : NULL; m != NULL; m = m->next) {
+            PurpleConvChatBuddy *cb = m->data;
+            for (member_mute mute = MEMBER_MUTED; mute <= MEMBER_MENTIONS_MUTED_HERE; mute++) {
+                if (gowhatsapp_member_mute_get(account, chat, cb->name, mute)) {
+                    g_string_append_printf(muted, "\n%s: %s", cb->alias != NULL ? cb->alias : cb->name, mute_described(mute));
+                }
+            }
+        }
+        notice = muted->len > 0 ? g_strdup_printf("Muted here:%s", muted->str) : g_strdup("Nobody is muted here.");
+        g_string_free(muted, TRUE);
+    } else if (member == NULL) {
+        notice = g_strdup_printf("No member \"%s\" here. Write ?mute [mentions] MEMBER [here], or ?unmute so.", rest);
+    } else {
+        member_mute mute = mentions ? (here ? MEMBER_MENTIONS_MUTED_HERE : MEMBER_MENTIONS_MUTED) : (here ? MEMBER_MUTED_HERE : MEMBER_MUTED);
+        if (!gowhatsapp_member_mute_possible(account, chat, member, mute)) {
+            notice = g_strdup_printf(here ? "%s cannot be muted here: the group is not in the buddy list." : "%s is not a buddy: write \"here\" to mute in this group only.", rest);
+        } else {
+            gowhatsapp_member_mute_set(account, chat, member, mute, on);
+            notice = g_strdup_printf("%s: %s%s.", is_group ? rest : member, on ? "" : "no longer ", mute_described(mute));
+        }
+    }
+    write_notice(conv, notice);
+    g_free(notice);
+    g_free(rest);
+    return 0;
+}
+
 /*
  * Execute a command in the context of a conversation.
  */
@@ -103,6 +200,10 @@ int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who
         } break;
         case GOWHATSAPP_COMMAND_LOGOUT: {
             gowhatsapp_go_logout(account);
+        } break;
+        case GOWHATSAPP_COMMAND_MUTE:
+        case GOWHATSAPP_COMMAND_UNMUTE: {
+            return execute_command_mute(account, message, who, conv, is_command(message) == GOWHATSAPP_COMMAND_MUTE);
         } break;
         default:
             // not a command – that is an error
