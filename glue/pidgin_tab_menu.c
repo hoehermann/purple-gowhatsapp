@@ -76,14 +76,17 @@ static PurpleBlistNode *conversation_node(PurpleAccount *account, const char *na
     return (PurpleBlistNode *)purple_find_buddy(account, name);
 }
 
+// the protocol's items, then those plug-ins add, as the buddy list shows them
 static GList *node_menu(PurpleAccount *account, PurpleBlistNode *node) {
     PurpleConnection *gc = purple_account_get_connection(account);
     PurplePlugin *prpl = gc != NULL ? purple_connection_get_prpl(gc) : NULL;
     PurplePluginProtocolInfo *info = prpl != NULL ? PURPLE_PLUGIN_PROTOCOL_INFO(prpl) : NULL;
-    if (node == NULL || info == NULL || info->blist_node_menu == NULL) {
+    if (node == NULL) {
         return NULL;
     }
-    return info->blist_node_menu(node);
+    GList *menu = info != NULL && info->blist_node_menu != NULL ? info->blist_node_menu(node) : NULL;
+    purple_signal_emit(purple_blist_get_handle(), "blist-node-extended-menu", node, &menu);
+    return menu;
 }
 
 static void tab_item_picked(GtkWidget *item, gpointer data) {
