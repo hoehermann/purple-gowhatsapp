@@ -120,18 +120,25 @@ static gboolean names_match(const char *alias, const char *name) {
     return same;
 }
 
-// a group's member by name: by alias (any case, spaces or not), by number, or as listed
+// a group's member by name: as listed, or by number, first; else by alias (any case, spaces or not)
 static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
     PurpleConvChat *chat = purple_conversation_get_chat_data(conv);
-    for (GList *m = chat != NULL ? purple_conv_chat_get_users(chat) : NULL; m != NULL; m = m->next) {
+    GList *members = chat != NULL ? purple_conv_chat_get_users(chat) : NULL;
+    for (GList *m = members; m != NULL; m = m->next) {
+        PurpleConvChatBuddy *member = m->data;
+        gchar *number = g_strndup(member->name, strcspn(member->name, "@"));
+        gboolean found = purple_strequal(member->name, name) || purple_strequal(number, name) ||
+                         purple_strequal(member->alias, name);
+        g_free(number);
+        if (found) {
+            return member->name;
+        }
+    }
+    for (GList *m = members; m != NULL; m = m->next) {
         PurpleConvChatBuddy *member = m->data;
         PurpleBuddy *buddy = purple_find_buddy(purple_conversation_get_account(conv), member->name);
         const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member->alias;
-        gchar *number = g_strndup(member->name, strcspn(member->name, "@"));
-        gboolean found = purple_strequal(member->name, name) || purple_strequal(number, name) ||
-                         names_match(alias, name) || names_match(member->alias, name);
-        g_free(number);
-        if (found) {
+        if (names_match(alias, name) || names_match(member->alias, name)) {
             return member->name;
         }
     }
