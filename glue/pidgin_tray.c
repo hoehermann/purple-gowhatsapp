@@ -19,7 +19,7 @@
  * tab and on the chat in the buddy list ("gtk-mute-sound"). Set here as the group is muted on the
  * phone, as its tab opens and as each of its messages comes, before Pidgin's sound for it: unless
  * the user turned it in Pidgin, found as differing from what was set here last. Then it stays so
- * until "Sounds as on the phone" in the chat's menu.
+ * until "Sounds as on the phone" in the chat's menu, which also has "Sounds off" or "Sounds on".
  */
 
 static PurpleConversationUiOps *(*p_pidgin_conversations_get_conv_ui_ops)(void);
@@ -65,11 +65,16 @@ static void set_mark(PurpleBlistNode *node, PurpleConversation *conv, const char
     }
 }
 
-/*
- * Sets a group's sounds as it is muted on the phone, unless the user set them; forget: hands them
- * back to the phone.
- */
-static void sounds_as_phone(PurpleAccount *account, const char *name, gboolean forget) {
+// what to do with a group's sounds
+typedef enum {
+    SOUNDS_KEEP,  // as on the phone, unless set in Pidgin
+    SOUNDS_PHONE, // as on the phone, even if set in Pidgin
+    SOUNDS_OFF,   // off, set in Pidgin
+    SOUNDS_ON,    // on, set in Pidgin
+} sounds_choice;
+
+// sets a group's sounds as chosen
+static void set_sounds(PurpleAccount *account, const char *name, sounds_choice choice) {
     PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, name, account);
     PidginConversation *gtkconv = pidgin_chat(conv);
     PurpleChat *chat = purple_blist_find_chat(account, name);
@@ -79,8 +84,11 @@ static void sounds_as_phone(PurpleAccount *account, const char *name, gboolean f
     }
     gboolean muted = node != NULL ? purple_blist_node_get_bool(node, "gtk-mute-sound") : !gtkconv->make_sound;
     int set = get_mark(node, conv, MUTE_SET_KEY);
-    gboolean local = !forget && (get_mark(node, conv, MUTE_LOCAL_KEY) || (set != 0 && muted != (set == MUTE_ON)));
-    if (!local) {
+    gboolean local = choice != SOUNDS_PHONE && (get_mark(node, conv, MUTE_LOCAL_KEY) || (set != 0 && muted != (set == MUTE_ON)));
+    if (choice == SOUNDS_OFF || choice == SOUNDS_ON) {
+        local = TRUE;
+        muted = choice == SOUNDS_OFF;
+    } else if (!local) {
         muted = gowhatsapp_go_chat_muted(account, (char *)name) != 0;
     }
     set_mark(node, conv, MUTE_SET_KEY, muted ? MUTE_ON : MUTE_OFF);
@@ -100,13 +108,13 @@ static void sounds_as_phone(PurpleAccount *account, const char *name, gboolean f
 
 static void conversation_created(PurpleConversation *conv, gpointer data) {
     if (pidgin_chat(conv) != NULL && is_ours(purple_conversation_get_account(conv))) {
-        sounds_as_phone(purple_conversation_get_account(conv), purple_conversation_get_name(conv), FALSE);
+        set_sounds(purple_conversation_get_account(conv), purple_conversation_get_name(conv), SOUNDS_KEEP);
     }
 }
 
 static gboolean receiving_chat_msg(PurpleAccount *account, char **sender, char **message, PurpleConversation *conv, PurpleMessageFlags *flags, gpointer data) {
     if (pidgin_chat(conv) != NULL && is_ours(account)) {
-        sounds_as_phone(account, purple_conversation_get_name(conv), FALSE);
+        set_sounds(account, purple_conversation_get_name(conv), SOUNDS_KEEP);
     }
     return FALSE;
 }
@@ -124,24 +132,32 @@ static void conversation_updated(PurpleConversation *conv, PurpleConvUpdateType 
     purple_conversation_update(conv, PURPLE_CONV_UPDATE_UNSEEN);
 }
 
-static void sounds_as_phone_picked(PurpleBlistNode *node, gpointer data) {
+static void sounds_picked(PurpleBlistNode *node, gpointer data) {
     if (PURPLE_BLIST_NODE_IS_CHAT(node)) {
         PurpleChat *chat = (PurpleChat *)node;
         const char *name = g_hash_table_lookup(purple_chat_get_components(chat), "name");
-        purple_blist_node_set_int(node, MUTE_LOCAL_KEY, 0);
         if (name != NULL) {
-            sounds_as_phone(purple_chat_get_account(chat), name, TRUE);
+            set_sounds(purple_chat_get_account(chat), name, GPOINTER_TO_INT(data));
         }
     }
 }
 
-// in a group's menu, once its sounds were set in Pidgin
+/*
+ * In a group's menu: its sounds turned off or on, as Pidgin's own switch does, and once so, handed
+ * back to the phone.
+ */
 static void extended_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
-    if (!PURPLE_BLIST_NODE_IS_CHAT(node) || !is_ours(purple_chat_get_account((PurpleChat *)node)) ||
-        !purple_blist_node_get_int(node, MUTE_LOCAL_KEY)) {
+    if (!PURPLE_BLIST_NODE_IS_CHAT(node) || !is_ours(purple_chat_get_account((PurpleChat *)node))) {
         return;
     }
-    *menu = g_list_append(*menu, purple_menu_action_new("Sounds as on the phone", PURPLE_CALLBACK(sounds_as_phone_picked), NULL, NULL));
+    if (purple_blist_node_get_bool(node, "gtk-mute-sound")) {
+        *menu = g_list_append(*menu, purple_menu_action_new("Sounds on", PURPLE_CALLBACK(sounds_picked), GINT_TO_POINTER(SOUNDS_ON), NULL));
+    } else {
+        *menu = g_list_append(*menu, purple_menu_action_new("Sounds off", PURPLE_CALLBACK(sounds_picked), GINT_TO_POINTER(SOUNDS_OFF), NULL));
+    }
+    if (purple_blist_node_get_int(node, MUTE_LOCAL_KEY)) {
+        *menu = g_list_append(*menu, purple_menu_action_new("Sounds as on the phone", PURPLE_CALLBACK(sounds_picked), GINT_TO_POINTER(SOUNDS_PHONE), NULL));
+    }
 }
 
 void gowhatsapp_pidgin_tray_init(PurplePlugin *plugin) {
