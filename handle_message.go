@@ -341,6 +341,9 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		handler.show_edit(info.MessageSource.Chat, info.MessageSource.IsGroup, info.MessageSource.Sender, &info.PushName, info.Timestamp, edited_id, message, text)
 		return
 	}
+	if info.MessageSource.IsGroup && !info.MessageSource.IsFromMe && handler.mentions_me(message) {
+		remember_mentioning(info.ID)
+	}
 	if text != "" {
 		text := escape_text(text)
 		// note: info.PushName always denotes the sender (not the chat)

@@ -75,6 +75,7 @@ endif()
 set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/bridge.go
   ${CMAKE_SOURCE_DIR}/chat_muted.go
+  ${CMAKE_SOURCE_DIR}/mentions.go
   ${CMAKE_SOURCE_DIR}/login.go
   ${CMAKE_SOURCE_DIR}/handler.go
   ${CMAKE_SOURCE_DIR}/send_message.go
