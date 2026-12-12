@@ -34,6 +34,7 @@ static void (*p_gtk_widget_show_all)(GtkWidget *widget);
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
 static void *menu_handle = NULL;
+static guint connect_source = 0;
 static guint show_signal = 0;
 static gulong show_hook = 0;
 
@@ -173,6 +174,16 @@ static void mute_changed(PurpleAccount *account, const char *chat, const char *w
     }
 }
 
+/*
+ * Connected once the core is up: a protocol plug-in is loaded before Pidgin's conversations are,
+ * and connecting to their signals then fails.
+ */
+static gboolean connect_signals(gpointer plugin) {
+    connect_source = 0;
+    purple_signal_connect(p_pidgin_conversations_get_handle(), "chat-nick-clicked", plugin, PURPLE_CALLBACK(nick_clicked), NULL);
+    return FALSE;
+}
+
 void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
     if (!purple_strequal(purple_core_get_ui(), "gtk-gaim") || menu_handle != NULL) {
         return;
@@ -203,7 +214,7 @@ void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
         return;
     }
     menu_handle = plugin;
-    purple_signal_connect(p_pidgin_conversations_get_handle(), "chat-nick-clicked", plugin, PURPLE_CALLBACK(nick_clicked), NULL);
+    connect_source = g_idle_add(connect_signals, plugin);
     show_signal = g_signal_lookup("show", p_gtk_widget_get_type());
     show_hook = show_signal ? g_signal_add_emission_hook(show_signal, 0, menu_shown, NULL, NULL) : 0;
     gowhatsapp_member_mute_changed = mute_changed;
@@ -211,6 +222,10 @@ void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
 
 // its signals are disconnected as the plug-in unloads, all at once
 void gowhatsapp_pidgin_member_menu_uninit(void) {
+    if (connect_source != 0) {
+        g_source_remove(connect_source);
+        connect_source = 0;
+    }
     if (show_hook != 0) {
         g_signal_remove_emission_hook(show_signal, show_hook);
         show_hook = 0;
