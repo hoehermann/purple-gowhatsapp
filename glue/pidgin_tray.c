@@ -65,6 +65,12 @@ static void set_mark(PurpleBlistNode *node, PurpleConversation *conv, const char
     }
 }
 
+// whether the user set the sounds in Pidgin: so marked, or turned from what was set here last
+static gboolean is_set_in_pidgin(PurpleBlistNode *node, PurpleConversation *conv, gboolean muted) {
+    int set = get_mark(node, conv, MUTE_SET_KEY);
+    return get_mark(node, conv, MUTE_LOCAL_KEY) || (set != 0 && muted != (set == MUTE_ON));
+}
+
 // what to do with a group's sounds
 typedef enum {
     SOUNDS_KEEP,  // as on the phone, unless set in Pidgin
@@ -83,8 +89,7 @@ static void set_sounds(PurpleAccount *account, const char *name, sounds_choice c
         return;
     }
     gboolean muted = node != NULL ? purple_blist_node_get_bool(node, "gtk-mute-sound") : !gtkconv->make_sound;
-    int set = get_mark(node, conv, MUTE_SET_KEY);
-    gboolean local = choice != SOUNDS_PHONE && (get_mark(node, conv, MUTE_LOCAL_KEY) || (set != 0 && muted != (set == MUTE_ON)));
+    gboolean local = choice != SOUNDS_PHONE && is_set_in_pidgin(node, conv, muted);
     if (choice == SOUNDS_OFF || choice == SOUNDS_ON) {
         local = TRUE;
         muted = choice == SOUNDS_OFF;
@@ -166,7 +171,7 @@ static void extended_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
     } else {
         *menu = g_list_append(*menu, purple_menu_action_new("Sounds off", PURPLE_CALLBACK(sounds_picked), GINT_TO_POINTER(SOUNDS_OFF), NULL));
     }
-    if (purple_blist_node_get_int(node, MUTE_LOCAL_KEY)) {
+    if (is_set_in_pidgin(node, NULL, purple_blist_node_get_bool(node, "gtk-mute-sound"))) {
         *menu = g_list_append(*menu, purple_menu_action_new("Sounds as on the phone", PURPLE_CALLBACK(sounds_picked), GINT_TO_POINTER(SOUNDS_PHONE), NULL));
     }
 }
