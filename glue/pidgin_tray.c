@@ -29,6 +29,7 @@ static void (*p_gtk_check_menu_item_set_active)(GtkCheckMenuItem *item, gboolean
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
 static void *tray_handle = NULL;
+static guint connect_source = 0;
 
 // what was set here last: 0 nothing, else MUTE_OFF or MUTE_ON; and whether the user set it since
 #define MUTE_SET_KEY "gowhatsapp-mute-set"
@@ -176,6 +177,20 @@ static void extended_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
     }
 }
 
+/*
+ * Connected once the core is up: a protocol plug-in is loaded before purple's conversations are,
+ * and connecting to their signals then fails.
+ */
+static gboolean connect_signals(gpointer plugin) {
+    connect_source = 0;
+    void *conversations = purple_conversations_get_handle();
+    purple_signal_connect(conversations, "conversation-created", plugin, PURPLE_CALLBACK(conversation_created), NULL);
+    purple_signal_connect(conversations, "receiving-chat-msg", plugin, PURPLE_CALLBACK(receiving_chat_msg), NULL);
+    purple_signal_connect(conversations, "conversation-updated", plugin, PURPLE_CALLBACK(conversation_updated), NULL);
+    purple_signal_connect(purple_blist_get_handle(), "blist-node-extended-menu", plugin, PURPLE_CALLBACK(extended_menu), NULL);
+    return FALSE;
+}
+
 void gowhatsapp_pidgin_tray_init(PurplePlugin *plugin) {
     if (!purple_strequal(purple_core_get_ui(), "gtk-gaim") || tray_handle != NULL) {
         return;
@@ -194,15 +209,15 @@ void gowhatsapp_pidgin_tray_init(PurplePlugin *plugin) {
         return;
     }
     tray_handle = plugin;
-    void *conversations = purple_conversations_get_handle();
-    purple_signal_connect(conversations, "conversation-created", plugin, PURPLE_CALLBACK(conversation_created), NULL);
-    purple_signal_connect(conversations, "receiving-chat-msg", plugin, PURPLE_CALLBACK(receiving_chat_msg), NULL);
-    purple_signal_connect(conversations, "conversation-updated", plugin, PURPLE_CALLBACK(conversation_updated), NULL);
-    purple_signal_connect(purple_blist_get_handle(), "blist-node-extended-menu", plugin, PURPLE_CALLBACK(extended_menu), NULL);
+    connect_source = g_idle_add(connect_signals, plugin);
 }
 
 // its signals are disconnected as the plug-in unloads, all at once
 void gowhatsapp_pidgin_tray_uninit(void) {
+    if (connect_source != 0) {
+        g_source_remove(connect_source);
+        connect_source = 0;
+    }
     tray_handle = NULL;
 }
 
