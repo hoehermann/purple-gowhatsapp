@@ -138,14 +138,26 @@ static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
     return NULL;
 }
 
-static const char *mute_described(member_mute mute) {
+// what a mute is, or is no longer
+static const char *mute_described(member_mute mute, gboolean on) {
     switch (mute) {
-    case MEMBER_MUTED: return "muted everywhere";
-    case MEMBER_MUTED_HERE: return "muted in this group";
-    case MEMBER_MENTIONS_MUTED: return "mentions muted everywhere";
-    case MEMBER_MENTIONS_MUTED_HERE: return "mentions muted in this group";
+    case MEMBER_MUTED: return on ? "muted everywhere" : "no longer muted everywhere";
+    case MEMBER_MUTED_HERE: return on ? "muted in this group" : "no longer muted in this group";
+    case MEMBER_MENTIONS_MUTED: return on ? "mentions muted everywhere" : "mentions no longer muted everywhere";
+    case MEMBER_MENTIONS_MUTED_HERE: return on ? "mentions muted in this group" : "mentions no longer muted in this group";
     }
     return "";
+}
+
+// a member as the group lists them: the buddy's alias, else the member's own
+static const char *member_label(PurpleAccount *account, PurpleConversation *conv, const char *member) {
+    PurpleBuddy *buddy = purple_find_buddy(account, member);
+    if (buddy != NULL) {
+        return purple_buddy_get_contact_alias(buddy);
+    }
+    PurpleConvChat *chat = conv != NULL && purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT ? purple_conversation_get_chat_data(conv) : NULL;
+    PurpleConvChatBuddy *cb = chat != NULL ? purple_conv_chat_cb_find(chat, member) : NULL;
+    return cb != NULL && cb->alias != NULL ? cb->alias : member;
 }
 
 /*
@@ -182,7 +194,7 @@ static int execute_command_mute(PurpleAccount *account, const gchar *message, co
             PurpleConvChatBuddy *cb = m->data;
             for (member_mute mute = MEMBER_MUTED; mute <= MEMBER_MENTIONS_MUTED_HERE; mute++) {
                 if (gowhatsapp_member_mute_get(account, chat, cb->name, mute)) {
-                    g_string_append_printf(muted, "\n%s: %s", cb->alias != NULL ? cb->alias : cb->name, mute_described(mute));
+                    g_string_append_printf(muted, "\n%s: %s", member_label(account, conv, cb->name), mute_described(mute, TRUE));
                 }
             }
         }
@@ -196,7 +208,7 @@ static int execute_command_mute(PurpleAccount *account, const gchar *message, co
             notice = g_strdup_printf(here ? "%s cannot be muted here: the group is not in the buddy list." : "%s is not a buddy: write \"here\" to mute in this group only.", rest);
         } else {
             gowhatsapp_member_mute_set(account, chat, member, mute, on);
-            notice = g_strdup_printf("%s: %s%s.", is_group ? rest : member, on ? "" : "no longer ", mute_described(mute));
+            notice = g_strdup_printf("%s: %s.", member_label(account, conv, member), mute_described(mute, on));
         }
     }
     write_notice(conv, notice);
