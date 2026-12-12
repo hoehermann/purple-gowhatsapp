@@ -79,11 +79,19 @@ static gboolean invitees_found_main(gpointer data) {
     search->ids = g_ptr_array_new_with_free_func(g_free);
     search->invitees = g_array_new(FALSE, TRUE, sizeof(invitee));
     search->parts = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
+    // the user, and those in the group already, left out: told so if they were all found
+    const char *me = purple_account_get_username(search->account);
+    guint members = 0;
     gchar **entries = g_strsplit(search->found, "\x1e", -1);
-    for (gchar **entry = entries; *entry != NULL; entry++) {
+    for (gchar **entry = entries; *entry != NULL && **entry != '\0'; entry++) {
         gchar **fields = g_strsplit(*entry, "\x1f", 3);
         g_ptr_array_add(search->parts, fields);
-        if (fields[0] != NULL && fields[1] != NULL && (chat == NULL || purple_conv_chat_find_user(chat, fields[0]) == FALSE)) {
+        if (fields[0] == NULL || fields[1] == NULL || purple_strequal(fields[0], me)) {
+            continue;
+        }
+        if (chat != NULL && purple_conv_chat_find_user(chat, fields[0])) {
+            members++;
+        } else {
             invitee one = {fields[1], fields[2] != NULL && *fields[2] != '\0' ? fields[2] : NULL};
             g_ptr_array_add(search->ids, g_strdup(fields[0]));
             g_array_append_val(search->invitees, one);
@@ -92,6 +100,7 @@ static gboolean invitees_found_main(gpointer data) {
     g_strfreev(entries);
     const char *group = conv != NULL ? purple_conversation_get_title(conv) : search->chat;
     choose_invitees(search->account, group, search->typed, (invitee *)search->invitees->data, search->invitees->len,
+        members > 0 && search->invitees->len == 0 ? "they are in the group already" :
         "No one found by that name: WhatsApp finds people by phone number, besides your contacts",
         invite_chosen, invite_refused, search, invite_search_free);
     return FALSE;
