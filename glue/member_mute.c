@@ -5,7 +5,7 @@
 // the members muted in a group, and those whose mentions are: their names, space-separated
 #define MUTED_HERE_KEY "gowhatsapp-muted-members"
 #define MENTIONS_MUTED_HERE_KEY "gowhatsapp-mentions-muted-members"
-// a buddy's sounds, as Pidgin keeps them; and its mentions muted
+// a buddy's sounds, as Pidgin keeps them (on its contact); and its mentions muted (on the buddy)
 #define MUTED_KEY "gtk-mute-sound"
 #define MENTIONS_MUTED_KEY "gowhatsapp-mute-mentions"
 
@@ -21,7 +21,15 @@ static PurpleBlistNode *node_of(PurpleAccount *account, const char *chat, const 
         return found != NULL ? &found->node : NULL;
     }
     PurpleBuddy *buddy = who != NULL ? purple_find_buddy(account, who) : NULL;
-    return buddy != NULL ? &buddy->node : NULL;
+    if (buddy == NULL) {
+        return NULL;
+    }
+    // Pidgin reads a buddy's sounds from its contact, as it does for any of the contact's buddies
+    if (mute == MEMBER_MUTED) {
+        PurpleContact *contact = purple_buddy_get_contact(buddy);
+        return contact != NULL ? &contact->node : &buddy->node;
+    }
+    return &buddy->node;
 }
 
 gboolean gowhatsapp_member_mute_possible(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
