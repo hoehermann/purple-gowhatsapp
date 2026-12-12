@@ -22,6 +22,10 @@ add_library(${TARGET_NAME} SHARED
     "commands.c"
     "edit.c"
     "forward.c"
+    "invite.c"
+    "invite.h"
+    "invitee_chooser.c"
+    "invitee_chooser.h"
     "pidgin_edit.c"
     "pidgin_edit.h"
 )
