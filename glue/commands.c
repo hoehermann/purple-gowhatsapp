@@ -88,9 +88,14 @@ static void conversation_write_versions(PurpleAccount *account, const gchar *who
     g_free(msg);
 }
 
+// writes plain text, names in it included, as a notice
 static void write_notice(PurpleConversation *conv, const gchar *text) {
     if (conv != NULL) {
-        purple_conversation_write(conv, NULL, text, PURPLE_MESSAGE_SYSTEM | PURPLE_MESSAGE_NO_LOG, time(NULL));
+        gchar *escaped = g_markup_escape_text(text, -1);
+        gchar *html = purple_strdup_withhtml(escaped);
+        purple_conversation_write(conv, NULL, html, PURPLE_MESSAGE_SYSTEM | PURPLE_MESSAGE_NO_LOG, time(NULL));
+        g_free(html);
+        g_free(escaped);
     }
 }
 
@@ -247,7 +252,11 @@ int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who
         } break;
         case GOWHATSAPP_COMMAND_MUTE:
         case GOWHATSAPP_COMMAND_UNMUTE: {
-            return execute_command_mute(account, message, who, conv, is_command(message) == GOWHATSAPP_COMMAND_MUTE);
+            // written as markup, unlike /mute's argument
+            gchar *text = purple_markup_strip_html(message);
+            int ret = execute_command_mute(account, text, who, conv, is_command(message) == GOWHATSAPP_COMMAND_MUTE);
+            g_free(text);
+            return ret;
         } break;
         default:
             // not a command – that is an error
