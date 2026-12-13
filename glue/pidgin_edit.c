@@ -39,6 +39,7 @@ static GtkWidget *(*p_gtk_separator_menu_item_new)(void);
 static GtkWidget *(*p_gtk_menu_item_new_with_mnemonic)(const gchar *label);
 static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *child);
 static void (*p_gtk_imhtml_delete)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *end);
+static char *(*p_gtk_imhtml_get_text)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *stop);
 static void (*p_gtk_imhtml_insert_html_at_iter)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GtkTextIter *iter);
 static void (*p_gtk_imhtml_append_text_with_images)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GSList *unused);
 static gchar *(*p_gtk_imhtml_get_markup)(GtkIMHtml *imhtml);
@@ -348,10 +349,11 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
         // trimmed away
         return FALSE;
     }
-    // compared with the text as last edited, or as the conversation shows it
+    // compared with the text as last edited, or as the conversation shows it: its smileys, shown
+    // as pictures, as the text they stand for
     char *key = g_strconcat(EDITED_KEY, id, NULL);
     const char *edited = g_object_get_data(G_OBJECT(buffer), key);
-    char *previous = edited != NULL ? plain_text(edited) : p_gtk_text_buffer_get_text(buffer, &body, &end, FALSE);
+    char *previous = edited != NULL ? plain_text(edited) : p_gtk_imhtml_get_text(imhtml, &body, &end);
     char *removed_color = tint_background((GtkWidget *)(imhtml), 0xFFFF, 0, 0);
     char *added_color = tint_background((GtkWidget *)(imhtml), 0, 0xC0C0, 0);
     char *marked = mark_changes(previous, html, removed_color, added_color);
@@ -658,6 +660,7 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_menu_item_new_with_mnemonic) &&
         LOOK_UP(self, gtk_menu_shell_append) &&
         LOOK_UP(self, gtk_imhtml_delete) &&
+        LOOK_UP(self, gtk_imhtml_get_text) &&
         LOOK_UP(self, gtk_imhtml_insert_html_at_iter) &&
         LOOK_UP(self, gtk_imhtml_append_text_with_images) &&
         LOOK_UP(self, gtk_imhtml_get_markup);
