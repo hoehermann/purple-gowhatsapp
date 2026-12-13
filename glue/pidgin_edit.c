@@ -133,8 +133,9 @@ static gboolean displaying_message(PurpleAccount *account, const char *who, char
         GtkTextIter end;
         p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &end);
         set_mark(imhtml->text_buffer, MARK_START, writing_id, &end);
-        // one's own has no such header: a word joiner typed in it is no marker
-        if (flags & PURPLE_MESSAGE_SEND) {
+        // one's own sent from here has no such header: a word joiner typed in it is no marker (one's own from
+        // another device, received, may be a reply, its text without them, as any received)
+        if ((flags & PURPLE_MESSAGE_SEND) && !(flags & PURPLE_MESSAGE_REMOTE_SEND)) {
             char **parts = g_strsplit(*message, BODY_MARKER, -1);
             g_free(*message);
             *message = g_strjoinv("", parts);
