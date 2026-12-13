@@ -1379,12 +1379,16 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
     if (id != NULL && header_end != NULL && get_mark(buffer, MARK_START, id) == NULL) {
         marked = TRUE;
         set_mark(buffer, MARK_START, id, &where);
-        char *header = g_strndup(html, header_end + strlen(LOG_HEADER_END) - html);
+        // the body after the sender's name, or after a header of the message's own (a reply's quote),
+        // which ends with the marker for it, as displaying_message takes it
+        char *body = header_end + strlen(LOG_HEADER_END);
+        char *marker = strstr(body, BODY_MARKER);
+        char *header = g_strndup(html, (marker != NULL ? marker : body) - html);
         insert_at(imhtml, at, header);
         g_free(header);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_BODY, id, &where);
-        insert_at(imhtml, at, header_end + strlen(LOG_HEADER_END));
+        insert_at(imhtml, at, marker != NULL ? marker + strlen(BODY_MARKER) : body);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_END, id, &where);
     } else {
