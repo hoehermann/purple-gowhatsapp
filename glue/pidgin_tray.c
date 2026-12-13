@@ -26,6 +26,7 @@
 static PurpleConversationUiOps *(*p_pidgin_conversations_get_conv_ui_ops)(void);
 static PidginConversation *(*p_pidgin_conv_window_get_active_gtkconv)(const PidginWindow *win);
 static void (*p_gtk_check_menu_item_set_active)(GtkCheckMenuItem *item, gboolean is_active);
+static gboolean (*p_gtk_check_menu_item_get_active)(GtkCheckMenuItem *item);
 
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
@@ -132,8 +133,12 @@ static void conv_sounds_back(PurpleConversation *conv) {
     if (gtkconv != NULL && purple_conversation_get_data(conv, SOUNDS_HELD_KEY) != NULL) {
         purple_conversation_set_data(conv, SOUNDS_HELD_KEY, NULL);
         // as the group's switch has them now, turned meanwhile or not: on already, turned so in
-        // Pidgin; else as kept on the chat in the buddy list, or as set here last
-        if (!gtkconv->make_sound) {
+        // Pidgin; else as its window's menu shows them for the tab in front, which the hold leaves
+        // alone; else as kept on the chat in the buddy list, or as set here last
+        PidginWindow *win = gtkconv->win;
+        if (!gtkconv->make_sound && win != NULL && win->menu.sounds != NULL && p_pidgin_conv_window_get_active_gtkconv(win) == gtkconv) {
+            gtkconv->make_sound = p_gtk_check_menu_item_get_active((GtkCheckMenuItem *)win->menu.sounds);
+        } else if (!gtkconv->make_sound) {
             PurpleChat *chat = purple_blist_find_chat(purple_conversation_get_account(conv), purple_conversation_get_name(conv));
             gtkconv->make_sound = chat != NULL ? !purple_blist_node_get_bool(&chat->node, "gtk-mute-sound")
                                                : get_mark(NULL, conv, MUTE_SET_KEY) != MUTE_ON;
@@ -249,7 +254,8 @@ void gowhatsapp_pidgin_tray_init(PurplePlugin *plugin) {
     gboolean found =
         LOOK_UP(self, pidgin_conversations_get_conv_ui_ops) &&
         LOOK_UP(self, pidgin_conv_window_get_active_gtkconv) &&
-        LOOK_UP(self, gtk_check_menu_item_set_active);
+        LOOK_UP(self, gtk_check_menu_item_set_active) &&
+        LOOK_UP(self, gtk_check_menu_item_get_active);
     g_module_close(self);
     if (!found) {
         purple_debug_warning(GOWHATSAPP_NAME, "Cannot alert the tray of groups' messages: some of Pidgin or GTK is not found\n");
