@@ -1,5 +1,7 @@
 #include "member_mute.h"
+#include "libwhatsmeow.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 // the members muted in a group, and those whose mentions are: their names, space-separated
@@ -11,6 +13,14 @@
 
 void (*gowhatsapp_member_mute_changed)(PurpleAccount *account, const char *chat, const char *who, member_mute mute) = NULL;
 
+// a member as kept: by phone number, if known for a hidden member (freed by the caller)
+static gchar *member_id(PurpleAccount *account, const char *who) {
+    char *id = gowhatsapp_go_member_id(account, (char *)who);
+    gchar *kept = g_strdup(id);
+    free(id);
+    return kept;
+}
+
 static gboolean is_here(member_mute mute) {
     return mute == MEMBER_MUTED_HERE || mute == MEMBER_MENTIONS_MUTED_HERE;
 }
@@ -21,6 +31,11 @@ static PurpleBlistNode *node_of(PurpleAccount *account, const char *chat, const 
         return found != NULL ? &found->node : NULL;
     }
     PurpleBuddy *buddy = who != NULL ? purple_find_buddy(account, who) : NULL;
+    if (buddy == NULL && who != NULL) {
+        gchar *id = member_id(account, who);
+        buddy = purple_find_buddy(account, id);
+        g_free(id);
+    }
     if (buddy == NULL) {
         return NULL;
     }
@@ -36,15 +51,19 @@ gboolean gowhatsapp_member_mute_possible(PurpleAccount *account, const char *cha
     return node_of(account, chat, who, mute) != NULL;
 }
 
-// whether the names, space-separated, have the name
-static gboolean names_have(const char *names, const char *name) {
-    if (names == NULL || name == NULL) {
+// whether the names, space-separated, have the member, as kept (the id, by number if known)
+static gboolean names_have(PurpleAccount *account, const char *names, const char *id) {
+    if (names == NULL || id == NULL) {
         return FALSE;
     }
     gchar **split = g_strsplit(names, " ", -1);
     gboolean found = FALSE;
     for (gchar **n = split; *n != NULL && !found; n++) {
-        found = purple_strequal(*n, name);
+        if (**n != '\0') {
+            gchar *kept = member_id(account, *n);
+            found = purple_strequal(kept, id);
+            g_free(kept);
+        }
     }
     g_strfreev(split);
     return found;
@@ -61,9 +80,12 @@ gboolean gowhatsapp_member_mute_get(PurpleAccount *account, const char *chat, co
     case MEMBER_MENTIONS_MUTED:
         return purple_blist_node_get_bool(node, MENTIONS_MUTED_KEY);
     case MEMBER_MUTED_HERE:
-        return names_have(purple_blist_node_get_string(node, MUTED_HERE_KEY), who);
-    case MEMBER_MENTIONS_MUTED_HERE:
-        return names_have(purple_blist_node_get_string(node, MENTIONS_MUTED_HERE_KEY), who);
+    case MEMBER_MENTIONS_MUTED_HERE: {
+        gchar *id = member_id(account, who);
+        gboolean found = names_have(account, purple_blist_node_get_string(node, mute == MEMBER_MUTED_HERE ? MUTED_HERE_KEY : MENTIONS_MUTED_HERE_KEY), id);
+        g_free(id);
+        return found;
+    }
     }
     return FALSE;
 }
@@ -78,19 +100,24 @@ void gowhatsapp_member_mute_set(PurpleAccount *account, const char *chat, const 
     } else {
         const char *key = mute == MEMBER_MUTED_HERE ? MUTED_HERE_KEY : MENTIONS_MUTED_HERE_KEY;
         const char *names = purple_blist_node_get_string(node, key);
+        gchar *id = member_id(account, who);
         GString *kept = g_string_new(NULL);
         if (names != NULL) {
+            // each kept by number, once known, so a hidden member muted before is found again
             gchar **split = g_strsplit(names, " ", -1);
             for (gchar **n = split; *n != NULL; n++) {
-                if (**n != '\0' && !purple_strequal(*n, who)) {
-                    g_string_append_printf(kept, "%s%s", kept->len > 0 ? " " : "", *n);
+                gchar *other = **n != '\0' ? member_id(account, *n) : NULL;
+                if (other != NULL && !purple_strequal(other, id)) {
+                    g_string_append_printf(kept, "%s%s", kept->len > 0 ? " " : "", other);
                 }
+                g_free(other);
             }
             g_strfreev(split);
         }
         if (on) {
-            g_string_append_printf(kept, "%s%s", kept->len > 0 ? " " : "", who);
+            g_string_append_printf(kept, "%s%s", kept->len > 0 ? " " : "", id);
         }
+        g_free(id);
         if (kept->len > 0) {
             purple_blist_node_set_string(node, key, kept->str);
         } else {
