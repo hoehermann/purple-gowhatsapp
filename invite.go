@@ -107,9 +107,13 @@ func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 		if jid.Server != types.DefaultUserServer || (me != nil && jid.User == me.User) {
 			continue
 		}
-		for _, name := range contact_names(contact) {
+		for i, name := range []string{contact.FullName, contact.PushName, contact.BusinessName, contact.FirstName} {
+			if name == "" {
+				continue
+			}
 			lower := strings.ToLower(name)
-			if lower == wanted {
+			// a first name alone is taken as part of a name, as tdlib-purple takes it
+			if lower == wanted && i < 3 {
 				exact[jid] = true
 			}
 			if strings.Contains(lower, wanted) {
