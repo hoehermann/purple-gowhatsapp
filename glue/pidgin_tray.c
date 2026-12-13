@@ -131,9 +131,13 @@ static void conv_sounds_back(PurpleConversation *conv) {
     PidginConversation *gtkconv = pidgin_chat(conv);
     if (gtkconv != NULL && purple_conversation_get_data(conv, SOUNDS_HELD_KEY) != NULL) {
         purple_conversation_set_data(conv, SOUNDS_HELD_KEY, NULL);
-        // as the group's switch has them now, turned meanwhile or not
-        PurpleChat *chat = purple_blist_find_chat(purple_conversation_get_account(conv), purple_conversation_get_name(conv));
-        gtkconv->make_sound = chat == NULL || !purple_blist_node_get_bool(&chat->node, "gtk-mute-sound");
+        // as the group's switch has them now, turned meanwhile or not: on already, turned so in
+        // Pidgin; else as kept on the chat in the buddy list, or as set here last
+        if (!gtkconv->make_sound) {
+            PurpleChat *chat = purple_blist_find_chat(purple_conversation_get_account(conv), purple_conversation_get_name(conv));
+            gtkconv->make_sound = chat != NULL ? !purple_blist_node_get_bool(&chat->node, "gtk-mute-sound")
+                                               : get_mark(NULL, conv, MUTE_SET_KEY) != MUTE_ON;
+        }
     }
 }
 
