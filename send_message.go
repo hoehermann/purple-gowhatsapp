@@ -164,8 +164,12 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	// picture may still lead the markup, and the command is not echoed
 	reply_to := ""
 	if parts := strings.SplitN(pango_message, " ", 3); len(parts) == 3 && parts[0] == "?reply" {
-		// a reference typed, part of a message's text, unescaped as decompose_html unescapes the rest
-		reply_to, pango_message = html.UnescapeString(parts[1]), parts[2]
+		// a reference typed, part of a message's text, read as decompose_html reads the rest: its markup
+		// and entities taken out
+		reply_to, pango_message = parts[1], parts[2]
+		if plain, _, err := decompose_html(reply_to); err == nil {
+			reply_to = plain
+		}
 	}
 	body_text, image_ids, err := decompose_html(pango_message)
 	if err != nil {
