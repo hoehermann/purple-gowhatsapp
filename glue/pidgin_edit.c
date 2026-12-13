@@ -337,10 +337,21 @@ static char *tint_background(GtkWidget *widget, guint16 red, guint16 green, guin
 #undef MIX
 }
 
+// The words of HTML as mark_changes takes the new text's: each tag a break between them, dropped,
+// not purple_markup_strip_html's, which writes a link as "text (URL)"
 static char *plain_text(const char *html) {
-    char *stripped = purple_markup_strip_html(html);
-    char *text = purple_unescape_html(stripped);
-    g_free(stripped);
+    GString *stripped = g_string_sized_new(strlen(html));
+    for (const char *p = html; *p;) {
+        if (*p == '<') {
+            const char *end = strchr(p, '>');
+            p = end != NULL ? end + 1 : p + strlen(p);
+            g_string_append_c(stripped, ' ');
+        } else {
+            g_string_append_c(stripped, *p++);
+        }
+    }
+    char *text = purple_unescape_html(stripped->str);
+    g_string_free(stripped, TRUE);
     return text;
 }
 
