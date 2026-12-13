@@ -61,6 +61,22 @@ func (handler *Handler) prepare_reply(chat types.JID, text string) (bool, *Cache
 	return false, nil, text
 }
 
+// Where the first space outside an HTML tag is in the markup, or -1
+func space_outside_tags(markup string) int {
+	in_tag := false
+	for i, r := range markup {
+		switch {
+		case r == '<':
+			in_tag = true
+		case r == '>':
+			in_tag = false
+		case r == ' ' && !in_tag:
+			return i
+		}
+	}
+	return -1
+}
+
 /*
  * Examines the text for a request to vote in a poll. Syntax is
  * ?vote ID [OPTION…]
@@ -163,12 +179,14 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	// a reply picked in Pidgin comes as "?reply ID " before the markup: taken off first, so that a
 	// picture may still lead the markup, and the command is not echoed
 	reply_to := ""
-	if parts := strings.SplitN(pango_message, " ", 3); len(parts) == 3 && parts[0] == "?reply" {
+	if rest, ok := strings.CutPrefix(pango_message, "?reply "); ok {
 		// a reference typed, part of a message's text, read as decompose_html reads the rest: its markup
-		// and entities taken out
-		reply_to, pango_message = parts[1], parts[2]
-		if plain, _, err := decompose_html(reply_to); err == nil {
-			reply_to = plain
+		// and entities taken out; it ends at a space outside the tags in it
+		if end := space_outside_tags(rest); end > 0 {
+			reply_to, pango_message = rest[:end], rest[end+1:]
+			if plain, _, err := decompose_html(reply_to); err == nil {
+				reply_to = plain
+			}
 		}
 	}
 	body_text, image_ids, err := decompose_html(pango_message)
@@ -269,10 +287,10 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// for purple's echo, written once the sending returns
 			handler.note_sent(send_response.ID)
-			handler.note_sent_quote(quote)
+			note_sent_quote(send_response.ID, quote)
 		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
-			handler.note_sent_quote(quote)
+			note_sent_quote(send_response.ID, quote)
 			ownJid := handler.client.Store.ID.ToNonAD().String()
 			recipientJid := recipient.ToNonAD().String()
 			msgID := send_response.ID

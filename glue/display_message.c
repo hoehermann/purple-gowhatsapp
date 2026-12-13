@@ -56,6 +56,8 @@ void gowhatsapp_display_text_message(
     
     // Pidgin's window marks where the message is, so that an edit can be written over it; not a notice about it
     gowhatsapp_pidgin_writing_message(flags & PURPLE_MESSAGE_SYSTEM ? NULL : messageId);
+    // one's own sent from here, echoed once sent: a reply's with its quote
+    gowhatsapp_echo_quote((flags & PURPLE_MESSAGE_SEND) && !(flags & PURPLE_MESSAGE_REMOTE_SEND) ? messageId : NULL);
     if (isGroup) {
         gowhatsapp_enter_group_chat(connection, remoteJid, NULL);
         purple_serv_got_chat_in(connection, g_str_hash(remoteJid), senderJid, flags, text_with_id, timestamp);

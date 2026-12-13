@@ -48,6 +48,20 @@ send_edit(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
     return TRUE;
 }
 
+// the quote the echo written next starts with, if it is a reply's
+static char *echo_quote = NULL;
+
+void
+gowhatsapp_echo_quote(const char *id) {
+    g_free(echo_quote);
+    echo_quote = NULL;
+    char *quote = id != NULL ? gowhatsapp_go_take_sent_quote((char *)id) : NULL; // cgo does not suport const
+    if (quote != NULL) {
+        echo_quote = g_strdup(quote);
+        free(quote);
+    }
+}
+
 /*
  * One's own message sent from here, as libpurple is about to log and show it: a reply's starts
  * with the quote of what it answers, as a reply received does, the quote's word joiner marking
@@ -62,11 +76,10 @@ writing_sent(PurpleAccount *account, const char *who, char **message, PurpleConv
     char **parts = g_strsplit(*message, WORD_JOINER, -1);
     char *text = g_strjoinv("", parts);
     g_strfreev(parts);
-    char *quote = gowhatsapp_go_take_sent_quote(account);
     g_free(*message);
-    *message = quote != NULL ? g_strconcat(quote, text, NULL) : g_strdup(text);
-    free(quote);
+    *message = echo_quote != NULL ? g_strconcat(echo_quote, text, NULL) : g_strdup(text);
     g_free(text);
+    gowhatsapp_echo_quote(NULL);
     return FALSE;
 }
 
@@ -88,6 +101,7 @@ gowhatsapp_send_init(PurplePlugin *plugin) {
 
 void
 gowhatsapp_send_uninit(void) {
+    gowhatsapp_echo_quote(NULL);
     if (connect_source != 0) {
         g_source_remove(connect_source);
         connect_source = 0;
@@ -108,6 +122,7 @@ gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message,
             // libpurple writes the echo once this returns: marked as the message sent
             char *id = gowhatsapp_go_last_sent_id(purple_connection_get_account(pc));
             gowhatsapp_pidgin_echo_message(id);
+            gowhatsapp_echo_quote(id);
             free(id);
         }
         return sent;
@@ -137,6 +152,7 @@ gowhatsapp_send_chat(
                     // marked as the message sent, where its ID is known by now
                     char *id = gowhatsapp_go_last_sent_id(account);
                     gowhatsapp_pidgin_writing_message(id);
+                    gowhatsapp_echo_quote(id);
                     purple_conv_chat_write(conv_chat, purple_account_get_username(account), message, flags, time(NULL));
                     gowhatsapp_pidgin_writing_message(NULL);
                     free(id);
