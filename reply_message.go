@@ -101,7 +101,9 @@ func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) stri
 		quoted = message_kind(cm)
 	}
 	quoted = strings.Join(strings.Fields(strings.ReplaceAll(quoted, "\n", " ")), " ")
-	body := html.EscapeString(quoted)
+	// the word joiner ending the header marks where the body starts: none before it
+	no_joiner := strings.NewReplacer("\u2060", "")
+	body := html.EscapeString(no_joiner.Replace(quoted))
 	sender := "Unknown user"
 	own := handler.client.Store.ID
 	if participant, err := types.ParseJID(ci.GetParticipant()); err == nil && ci.GetParticipant() != "" {
@@ -120,5 +122,5 @@ func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) stri
 		body = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), body)
 	}
 	// the message's body marked as starting after it, so that an edit of the reply leaves it
-	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>\u2060", html.EscapeString(sender), body)
+	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>\u2060", html.EscapeString(no_joiner.Replace(sender)), body)
 }
