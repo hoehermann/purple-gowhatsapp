@@ -22,6 +22,8 @@ gboolean gowhatsapp_member_mute_get(PurpleAccount *account, const char *chat, co
 void gowhatsapp_member_mute_set(PurpleAccount *account, const char *chat, const char *who, member_mute mute, gboolean on);
 
 // in the group, whether the member's messages, or mentions, are muted, everywhere or there
+// the member's buddy, if any: by the id given, or by phone number for a hidden member
+PurpleBuddy *gowhatsapp_member_buddy(PurpleAccount *account, const char *who);
 gboolean gowhatsapp_member_muted(PurpleAccount *account, const char *chat, const char *who);
 gboolean gowhatsapp_member_mentions_muted(PurpleAccount *account, const char *chat, const char *who);
 

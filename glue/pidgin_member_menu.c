@@ -216,7 +216,7 @@ static void mute_changed(PurpleAccount *account, const char *chat, const char *w
         return;
     }
     gboolean on = !gowhatsapp_member_mute_get(account, chat, who, MEMBER_MUTED);
-    PurpleBuddy *buddy = purple_find_buddy(account, who);
+    PurpleBuddy *buddy = gowhatsapp_member_buddy(account, who);
     PurpleContact *contact = buddy != NULL ? purple_buddy_get_contact(buddy) : NULL;
     if (contact == NULL) {
         conv_sounds(purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, who, account), on);

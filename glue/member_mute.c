@@ -25,17 +25,22 @@ static gboolean is_here(member_mute mute) {
     return mute == MEMBER_MUTED_HERE || mute == MEMBER_MENTIONS_MUTED_HERE;
 }
 
-static PurpleBlistNode *node_of(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
-    if (is_here(mute)) {
-        PurpleChat *found = chat != NULL ? purple_blist_find_chat(account, chat) : NULL;
-        return found != NULL ? &found->node : NULL;
-    }
+PurpleBuddy *gowhatsapp_member_buddy(PurpleAccount *account, const char *who) {
     PurpleBuddy *buddy = who != NULL ? purple_find_buddy(account, who) : NULL;
     if (buddy == NULL && who != NULL) {
         gchar *id = member_id(account, who);
         buddy = purple_find_buddy(account, id);
         g_free(id);
     }
+    return buddy;
+}
+
+static PurpleBlistNode *node_of(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
+    if (is_here(mute)) {
+        PurpleChat *found = chat != NULL ? purple_blist_find_chat(account, chat) : NULL;
+        return found != NULL ? &found->node : NULL;
+    }
+    PurpleBuddy *buddy = gowhatsapp_member_buddy(account, who);
     if (buddy == NULL) {
         return NULL;
     }
