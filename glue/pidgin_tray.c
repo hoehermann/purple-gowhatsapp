@@ -74,6 +74,9 @@ static gboolean is_set_in_pidgin(PurpleBlistNode *node, PurpleConversation *conv
     return get_mark(node, conv, MUTE_LOCAL_KEY) || (set != 0 && muted != (set == MUTE_ON));
 }
 
+// the group's sounds put off for one message of a muted member (see below)
+#define SOUNDS_HELD_KEY "gowhatsapp-sounds-held"
+
 // what to do with a group's sounds
 typedef enum {
     SOUNDS_KEEP,  // as on the phone, unless set in Pidgin
@@ -91,7 +94,14 @@ static void set_sounds(PurpleAccount *account, const char *name, sounds_choice c
     if (node == NULL && gtkconv == NULL) {
         return;
     }
-    gboolean muted = node != NULL ? purple_blist_node_get_bool(node, "gtk-mute-sound") : !gtkconv->make_sound;
+    // held for a muted member's message, they are set anew here: as last set, not as held
+    gboolean held = gtkconv != NULL && purple_conversation_get_data(conv, SOUNDS_HELD_KEY) != NULL;
+    if (held) {
+        purple_conversation_set_data(conv, SOUNDS_HELD_KEY, NULL);
+    }
+    gboolean muted = node != NULL ? purple_blist_node_get_bool(node, "gtk-mute-sound")
+                     : held      ? get_mark(NULL, conv, MUTE_SET_KEY) == MUTE_ON
+                                 : !gtkconv->make_sound;
     gboolean local = choice != SOUNDS_PHONE && is_set_in_pidgin(node, conv, muted);
     if (choice == SOUNDS_OFF || choice == SOUNDS_ON) {
         local = TRUE;
@@ -104,11 +114,12 @@ static void set_sounds(PurpleAccount *account, const char *name, sounds_choice c
     if (node != NULL && purple_blist_node_get_bool(node, "gtk-mute-sound") != muted) {
         purple_blist_node_set_bool(node, "gtk-mute-sound", muted);
     }
-    if (gtkconv != NULL && gtkconv->make_sound == muted) {
+    if (gtkconv != NULL) {
         gtkconv->make_sound = !muted;
         // the window's menu shows the switch of its tab in front
         PidginWindow *win = gtkconv->win;
-        if (win != NULL && win->menu.sounds != NULL && p_pidgin_conv_window_get_active_gtkconv(win) == gtkconv) {
+        if (win != NULL && win->menu.sounds != NULL && p_pidgin_conv_window_get_active_gtkconv(win) == gtkconv &&
+            p_gtk_check_menu_item_get_active((GtkCheckMenuItem *)win->menu.sounds) != !muted) {
             p_gtk_check_menu_item_set_active((GtkCheckMenuItem *)win->menu.sounds, !muted);
         }
     }
@@ -125,7 +136,6 @@ static void conversation_created(PurpleConversation *conv, gpointer data) {
  * an idle, as libpurple tells of a chat's message received before writing it, so before its sound
  * and the tab's unseen state; and so also for a message another plug-in cancels.
  */
-#define SOUNDS_HELD_KEY "gowhatsapp-sounds-held"
 static guint sounds_back_source = 0;
 
 static void conv_sounds_back(PurpleConversation *conv) {
