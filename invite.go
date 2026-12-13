@@ -3,7 +3,7 @@ package main
 /*
 #include "constants.h"
 #include "bridge.h"
-extern void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found);
+extern void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found, int loose);
 */
 import "C"
 
@@ -71,7 +71,8 @@ func (handler *Handler) invitee_of(jid types.JID, contacts map[types.JID]types.C
  * found on WhatsApp by phone number; one contact named so exactly, alone; else all contacts whose
  * names have it, in any case. The user is never among them.
  */
-func (handler *Handler) find_invitees(typed string) []invitee {
+// those found, and whether only by part of a name, not as typed
+func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 	typed = strings.TrimSpace(typed)
 	ctx := context.TODO()
 	contacts, err := handler.client.Store.Contacts.GetAllContacts(ctx)
@@ -82,21 +83,21 @@ func (handler *Handler) find_invitees(typed string) []invitee {
 	me := handler.client.Store.ID
 	if strings.Contains(typed, "@") {
 		if jid, err := types.ParseJID(typed); err == nil {
-			return []invitee{handler.invitee_of(handler.lidToPn(jid, "invite").ToNonAD(), contacts)}
+			return []invitee{handler.invitee_of(handler.lidToPn(jid, "invite").ToNonAD(), contacts)}, false
 		}
 	}
 	if digits := phone_digits(typed); digits != "" {
 		responses, err := handler.client.IsOnWhatsApp(ctx, []string{"+" + digits})
 		if err != nil {
 			handler.log.Warnf("Could not look up %s on WhatsApp, to add: %v", digits, err)
-			return nil
+			return nil, false
 		}
 		for _, response := range responses {
 			if response.IsIn {
-				return []invitee{handler.invitee_of(response.JID.ToNonAD(), contacts)}
+				return []invitee{handler.invitee_of(response.JID.ToNonAD(), contacts)}, false
 			}
 		}
-		return nil
+		return nil, false
 	}
 	exact := map[types.JID]bool{}
 	partial := map[types.JID]bool{}
@@ -125,7 +126,7 @@ func (handler *Handler) find_invitees(typed string) []invitee {
 		found = append(found, handler.invitee_of(jid, contacts))
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].label < found[j].label })
-	return found
+	return found, len(exact) != 1
 }
 
 /*
@@ -142,7 +143,7 @@ func gowhatsapp_go_find_invitees(account *PurpleAccount, chat *C.char, typed *C.
 	chat_jid := C.GoString(chat)
 	text := C.GoString(typed)
 	go func() {
-		found := handler.find_invitees(text)
+		found, loose := handler.find_invitees(text)
 		encoded := []string{}
 		for _, one := range found {
 			encoded = append(encoded, one.jid.String()+"\x1f"+one.label+"\x1f"+one.details)
@@ -150,7 +151,11 @@ func gowhatsapp_go_find_invitees(account *PurpleAccount, chat *C.char, typed *C.
 		c_chat := C.CString(chat_jid)
 		c_typed := C.CString(text)
 		c_found := C.CString(strings.Join(encoded, "\x1e"))
-		C.gowhatsapp_invitees_found(account, c_chat, c_typed, c_found)
+		c_loose := C.int(0)
+		if loose {
+			c_loose = 1
+		}
+		C.gowhatsapp_invitees_found(account, c_chat, c_typed, c_found, c_loose)
 	}()
 }
 

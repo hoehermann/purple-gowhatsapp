@@ -23,11 +23,11 @@ static void choosing_done(gpointer data) {
     g_free(asked);
 }
 
-void choose_invitees(PurpleAccount *account, const char *group, const char *typed, const invitee *found, guint count,
+void choose_invitees(PurpleAccount *account, const char *group, const char *typed, const invitee *found, guint count, gboolean loose,
                      const char *none_found, invitees_chosen_func chosen, invitees_refused_func refused, gpointer data, GDestroyNotify destroy) {
     if (count == 0) {
         refused(none_found, data);
-    } else if (count == 1) {
+    } else if (count == 1 && !loose) {
         GArray *indices = g_array_new(FALSE, FALSE, sizeof(int));
         int first = 0;
         g_array_append_val(indices, first);
@@ -47,7 +47,9 @@ void choose_invitees(PurpleAccount *account, const char *group, const char *type
         asked->data = data;
         asked->destroy = destroy;
         char *title = g_strdup_printf("Add to %s", group);
-        char *prompt = g_strdup_printf("More than one person goes by \"%s\": whom to add?", typed);
+        // one found by part of a name only is asked about too: it may not be the one meant
+        char *prompt = count > 1 ? g_strdup_printf("More than one person goes by \"%s\": whom to add?", typed)
+                                 : g_strdup_printf("No one goes by \"%s\" exactly: add this one?", typed);
         gboolean asking = gowhatsapp_pidgin_choose_from_list(title, prompt, labels, details, accounts, count, picked, asked, choosing_done);
         g_free(title);
         g_free(prompt);
@@ -58,7 +60,8 @@ void choose_invitees(PurpleAccount *account, const char *group, const char *type
             return;
         }
         g_free(asked);
-        char *reason = g_strdup_printf("More than one user known with name '%s'", typed);
+        char *reason = count > 1 ? g_strdup_printf("More than one user known with name '%s'", typed)
+                                 : g_strdup_printf("No user known with exactly the name '%s'", typed);
         refused(reason, data);
         g_free(reason);
     }

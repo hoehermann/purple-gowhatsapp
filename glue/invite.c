@@ -11,6 +11,7 @@ typedef struct {
     char *chat;
     char *typed;
     char *found;
+    gboolean loose;      // found by part of a name only
     GPtrArray *ids;      // of char *: the IDs of those offered, by index
     GArray *invitees;    // of invitee, pointing into parts
     GPtrArray *parts;    // of gchar **: each found's fields
@@ -99,19 +100,20 @@ static gboolean invitees_found_main(gpointer data) {
     }
     g_strfreev(entries);
     const char *group = conv != NULL ? purple_conversation_get_title(conv) : search->chat;
-    choose_invitees(search->account, group, search->typed, (invitee *)search->invitees->data, search->invitees->len,
+    choose_invitees(search->account, group, search->typed, (invitee *)search->invitees->data, search->invitees->len, search->loose,
         members > 0 && search->invitees->len == 0 ? "they are in the group already" :
         "No one found by that name: WhatsApp finds people by phone number, besides your contacts",
         invite_chosen, invite_refused, search, invite_search_free);
     return FALSE;
 }
 
-void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found) {
+void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found, int loose) {
     invite_search *search = g_new0(invite_search, 1);
     search->account = account;
     search->chat = chat;
     search->typed = typed;
     search->found = found;
+    search->loose = loose != 0;
     g_idle_add(invitees_found_main, search);
 }
 

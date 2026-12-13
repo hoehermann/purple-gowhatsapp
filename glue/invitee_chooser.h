@@ -16,5 +16,5 @@ typedef struct {
 typedef void (*invitees_chosen_func)(GArray *indices, gpointer data);
 typedef void (*invitees_refused_func)(const char *reason, gpointer data);
 
-void choose_invitees(PurpleAccount *account, const char *group, const char *typed, const invitee *found, guint count,
+void choose_invitees(PurpleAccount *account, const char *group, const char *typed, const invitee *found, guint count, gboolean loose,
                      const char *none_found, invitees_chosen_func chosen, invitees_refused_func refused, gpointer data, GDestroyNotify destroy);

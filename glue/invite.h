@@ -9,4 +9,4 @@
 void gowhatsapp_chat_invite(PurpleConnection *pc, int id, const char *message, const char *who);
 
 // from Go's background, those found: handed to purple's main loop; all three freed here
-void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found);
+void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *typed, char *found, int loose);
