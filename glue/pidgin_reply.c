@@ -40,6 +40,7 @@ static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *chil
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
 static gboolean ui_available = FALSE;
+static pidgin_ui_reply_hook before_reply = NULL;
 
 // with the PurpleConversation: the ID of the message answered, and the bar saying so
 #define REPLY_TO_KEY "pidgin-ui-reply-to"
@@ -155,7 +156,17 @@ void pidgin_ui_reply_set(PurpleConversation *conv, const char *id, const char *s
     if (pane == NULL || id == NULL) {
         return;
     }
-    pidgin_ui_reply_clear(conv);
+    // one bar to a pane: a contact's buddies may share one tab, its input field and all
+    for (GList *c = purple_get_conversations(); c != NULL; c = c->next) {
+        PidginConversation *other = gtkconv_of(c->data);
+        if (other != NULL && other->entry == gtkconv->entry) {
+            pidgin_ui_reply_clear(c->data);
+        }
+    }
+    // the next message sent would be an edit's new text otherwise
+    if (before_reply != NULL) {
+        before_reply(conv);
+    }
     purple_conversation_set_data(conv, REPLY_TO_KEY, g_strdup(id));
 
     char *snippet = snippet_of(text != NULL ? text : "");
@@ -226,7 +237,12 @@ void pidgin_ui_reply_menu_item(PurpleConversation *conv, void *menu, const char 
     p_gtk_widget_show_all(menu);
 }
 
-void pidgin_ui_reply_init(void) {
+// A conversation gone, maybe from a tab that stays with another's: its bar goes now, while it is still there
+static void deleting_conversation(PurpleConversation *conv, gpointer data) {
+    pidgin_ui_reply_clear(conv);
+}
+
+void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
     if (!purple_strequal(purple_core_get_ui(), "gtk-gaim")) {
         return;
     }
@@ -257,6 +273,10 @@ void pidgin_ui_reply_init(void) {
         LOOK_UP(self, gtk_menu_item_new_with_mnemonic) &&
         LOOK_UP(self, gtk_menu_shell_append);
     g_module_close(self);
+    if (ui_available) {
+        before_reply = before;
+        purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
+    }
 }
 
 void pidgin_ui_reply_uninit(void) {
@@ -272,13 +292,15 @@ void pidgin_ui_reply_uninit(void) {
             g_object_set_data((GObject *)(window), REPLY_KEYS_KEY, NULL);
         }
     }
+    // "deleting-conversation" is disconnected with the plug-in's other signals
+    before_reply = NULL;
     ui_available = FALSE;
 }
 
 #else
 // built without Pidgin's headers
 
-void pidgin_ui_reply_init(void) {
+void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
 }
 
 void pidgin_ui_reply_uninit(void) {

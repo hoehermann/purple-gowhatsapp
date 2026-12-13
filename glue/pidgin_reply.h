@@ -14,7 +14,11 @@
 // With the input field (a GtkWidget), while a message is edited in it: its Escape comes first
 #define PIDGIN_UI_ENTRY_EDIT_KEY "pidgin-ui-entry-edit"
 
-void pidgin_ui_reply_init(void);
+// What the plug-in does first when a reply is picked: give up an edit in the input field
+typedef void (*pidgin_ui_reply_hook)(PurpleConversation *conv);
+
+// The plug-in (its handle for libpurple's signals), and what it does first when a reply is picked, if anything
+void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before);
 void pidgin_ui_reply_uninit(void);
 
 // Adds "Reply" to a message's menu (a GtkMenu), for the message with this ID, its sender and text

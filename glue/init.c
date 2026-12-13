@@ -95,11 +95,18 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
     return actions;
 }
 
+// A reply picked while a message is edited in the input field: the edit given up, its draft back
+static void
+give_up_edit(PurpleConversation *conv)
+{
+    g_free(gowhatsapp_pidgin_take_edit(conv));
+}
+
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
     gowhatsapp_pidgin_edit_init(plugin);
-    pidgin_ui_reply_init();
+    pidgin_ui_reply_init(plugin, give_up_edit);
     gowhatsapp_pidgin_jump_init();
     return TRUE;
 }
