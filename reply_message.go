@@ -2,13 +2,18 @@ package main
 
 /*
 #include <stdlib.h>
+#include "glue/pidgin_jump.h"
 */
 import "C"
 
 import (
+	"fmt"
+	"html"
+	"net/url"
 	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 )
 
 /*
@@ -61,15 +66,57 @@ func gowhatsapp_go_reply_target(account *PurpleAccount, chat *C.char, id *C.char
 	}
 	sender := "yourself"
 	if !cached_message.Source.IsFromMe {
-		pn := handler.lidToPn(cached_message.Sender, "naming a sender replied to").ToNonAD()
-		sender = purple_get_alias(handler.account, pn.String())
-		if sender == pn.String() {
-			sender = pn.User
-		}
+		sender = handler.sender_name(cached_message.Sender, "naming a sender replied to")
 	}
 	text := message_text(&cached_message.Message)
 	if strings.TrimSpace(text) == "" {
 		text = message_kind(&cached_message.Message)
 	}
 	return C.CString(sender + "\n" + text)
+}
+
+// A sender as the buddy list names them, else by number
+func (handler *Handler) sender_name(sender types.JID, application_context string) string {
+	pn := handler.lidToPn(sender, application_context).ToNonAD()
+	name := purple_get_alias(handler.account, pn.String())
+	if name == pn.String() {
+		name = pn.User
+	}
+	return name
+}
+
+/*
+ * The header a received reply gets over its text, as tdlib-purple writes one:
+ * "> Sender wrote:" in bold, then "> " and the text answered on one line (its kind, if it has
+ * none), linked to that message where Pidgin can scroll to it. HTML, ending in a line break.
+ */
+func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) string {
+	cm := ci.GetQuotedMessage()
+	if cm == nil {
+		return ""
+	}
+	quoted := message_text(cm)
+	if strings.TrimSpace(quoted) == "" {
+		quoted = message_kind(cm)
+	}
+	quoted = strings.Join(strings.Fields(strings.ReplaceAll(quoted, "\n", " ")), " ")
+	body := html.EscapeString(quoted)
+	sender := "Unknown user"
+	own := handler.client.Store.ID
+	if participant, err := types.ParseJID(ci.GetParticipant()); err == nil && ci.GetParticipant() != "" {
+		if own != nil && handler.lidToPn(participant, "naming a sender quoted").ToNonAD().User == own.User {
+			sender = handler.client.Store.PushName
+		} else {
+			sender = handler.sender_name(participant, "naming a sender quoted")
+		}
+	}
+	account := ""
+	if own != nil {
+		account = url.PathEscape(own.ToNonAD().String())
+	}
+	if id := ci.GetStanzaID(); id != "" && C.gowhatsapp_pidgin_jump_links() != 0 {
+		link := C.GOWHATSAPP_JUMP_LINK_SCHEME + account + "/" + url.PathEscape(chat.ToNonAD().String()) + "/" + url.PathEscape(id)
+		body = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), body)
+	}
+	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>", html.EscapeString(sender), body)
 }

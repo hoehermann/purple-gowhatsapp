@@ -24,6 +24,7 @@
 #include "gowhatsapp.h"
 #include "pidgin_edit.h"
 #include "pidgin_reply.h"
+#include "pidgin_jump.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -99,6 +100,7 @@ libpurple2_plugin_load(PurplePlugin *plugin)
 {
     gowhatsapp_pidgin_edit_init(plugin);
     pidgin_ui_reply_init();
+    gowhatsapp_pidgin_jump_init();
     return TRUE;
 }
 
@@ -108,6 +110,7 @@ libpurple2_plugin_unload(PurplePlugin *plugin)
     purple_signals_disconnect_by_handle(plugin);
     gowhatsapp_pidgin_edit_uninit();
     pidgin_ui_reply_uninit();
+    gowhatsapp_pidgin_jump_uninit();
     return TRUE;
 }
 
