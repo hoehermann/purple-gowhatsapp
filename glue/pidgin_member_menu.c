@@ -10,9 +10,10 @@
 
 /*
  * Pidgin makes a member's menu as the right button is pressed on the member, just after telling
- * of it (chat-nick-clicked), and shows it: the member so told is kept until then, and the menu
- * shown next, a popup of its own (not a submenu), gets the submenu at its end. Forgotten once
- * Pidgin is done with the press, in case no menu came.
+ * of it (chat-nick-clicked), or as the menu key is pressed on the member selected (untold: caught
+ * as the list's popup-menu comes, before Pidgin's handler), and shows it: the member so found is
+ * kept until then, and the menu shown next, a popup of its own (not a submenu), gets the submenu
+ * at its end. Forgotten once Pidgin is done with the press, in case no menu came.
  */
 
 static void *(*p_pidgin_conversations_get_handle)(void);
@@ -30,6 +31,9 @@ static GtkWidget *(*p_gtk_separator_menu_item_new)(void);
 static void (*p_gtk_menu_item_set_submenu)(GtkMenuItem *menu_item, GtkWidget *submenu);
 static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *child);
 static void (*p_gtk_widget_show_all)(GtkWidget *widget);
+static GtkTreeSelection *(*p_gtk_tree_view_get_selection)(GtkTreeView *tree_view);
+static gboolean (*p_gtk_tree_selection_get_selected)(GtkTreeSelection *selection, GtkTreeModel **model, GtkTreeIter *iter);
+static void (*p_gtk_tree_model_get)(GtkTreeModel *tree_model, GtkTreeIter *iter, ...);
 
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
@@ -37,6 +41,8 @@ static void *menu_handle = NULL;
 static guint connect_source = 0;
 static guint show_signal = 0;
 static gulong show_hook = 0;
+static guint popup_signal = 0;
+static gulong popup_hook = 0;
 
 // the member whose menu is being made
 static struct {
@@ -129,16 +135,17 @@ static gboolean menu_shown(GSignalInvocationHint *hint, guint count, const GValu
     return TRUE;
 }
 
-static gboolean nick_clicked(PurpleConversation *conv, const char *who, guint button, gpointer data) {
+// the member whose menu comes next, unless it is the user
+static void member_picked(PurpleConversation *conv, const char *who) {
     PurpleAccount *account = conv != NULL ? purple_conversation_get_account(conv) : NULL;
-    if (button != 3 || who == NULL || account == NULL ||
+    if (who == NULL || account == NULL ||
         !purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID) ||
         purple_conversation_get_type(conv) != PURPLE_CONV_TYPE_CHAT) {
-        return FALSE;
+        return;
     }
     PurpleConvChat *chat = PURPLE_CONV_CHAT(conv);
     if (purple_strequal(purple_conv_chat_get_nick(chat), who)) {
-        return FALSE;
+        return;
     }
     forget_pending();
     pending.account = account;
@@ -151,25 +158,74 @@ static gboolean nick_clicked(PurpleConversation *conv, const char *who, guint bu
     if (pending.forget == 0) {
         pending.forget = g_idle_add(forget_pending_later, NULL);
     }
+}
+
+static gboolean nick_clicked(PurpleConversation *conv, const char *who, guint button, gpointer data) {
+    if (button == 3) {
+        member_picked(conv, who);
+    }
     return FALSE;
 }
 
-// the buddy muted everywhere: its conversation's sounds, if open, as Pidgin's switch there has them
-static void mute_changed(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
-    if (mute != MEMBER_MUTED) {
-        return;
+// the menu key on a group's list of members: the member selected there
+static gboolean popup_asked(GSignalInvocationHint *hint, guint count, const GValue *params, gpointer data) {
+    GObject *widget = count > 0 ? g_value_get_object(&params[0]) : NULL;
+    if (widget == NULL) {
+        return TRUE;
     }
-    PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, who, account);
+    for (GList *c = purple_get_chats(); c != NULL; c = c->next) {
+        PurpleConversation *conv = c->data;
+        if (purple_conversation_get_ui_ops(conv) != p_pidgin_conversations_get_conv_ui_ops()) {
+            continue;
+        }
+        PidginConversation *gtkconv = PIDGIN_CONVERSATION(conv);
+        if (gtkconv == NULL || gtkconv->u.chat == NULL || (GObject *)gtkconv->u.chat->list != widget) {
+            continue;
+        }
+        GtkTreeModel *model = NULL;
+        GtkTreeIter iter;
+        if (p_gtk_tree_selection_get_selected(p_gtk_tree_view_get_selection((GtkTreeView *)widget), &model, &iter)) {
+            gchar *who = NULL;
+            p_gtk_tree_model_get(model, &iter, CHAT_USERS_NAME_COLUMN, &who, -1);
+            member_picked(conv, who);
+            g_free(who);
+        }
+        break;
+    }
+    return TRUE;
+}
+
+// an open conversation's sounds, as Pidgin's switch there has them
+static void conv_sounds(PurpleConversation *conv, gboolean on) {
     if (conv == NULL || purple_conversation_get_ui_ops(conv) != p_pidgin_conversations_get_conv_ui_ops()) {
         return;
     }
     PidginConversation *gtkconv = PIDGIN_CONVERSATION(conv);
-    gboolean on = !gowhatsapp_member_mute_get(account, chat, who, MEMBER_MUTED);
     if (gtkconv->make_sound != on) {
         gtkconv->make_sound = on;
         PidginWindow *win = gtkconv->win;
         if (win != NULL && win->menu.sounds != NULL && p_pidgin_conv_window_get_active_gtkconv(win) == gtkconv) {
             p_gtk_check_menu_item_set_active((GtkCheckMenuItem *)win->menu.sounds, on);
+        }
+    }
+}
+
+// the buddy muted everywhere: the open conversations of its contact, whose switch it is
+static void mute_changed(PurpleAccount *account, const char *chat, const char *who, member_mute mute) {
+    if (mute != MEMBER_MUTED) {
+        return;
+    }
+    gboolean on = !gowhatsapp_member_mute_get(account, chat, who, MEMBER_MUTED);
+    PurpleBuddy *buddy = purple_find_buddy(account, who);
+    PurpleContact *contact = buddy != NULL ? purple_buddy_get_contact(buddy) : NULL;
+    if (contact == NULL) {
+        conv_sounds(purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, who, account), on);
+        return;
+    }
+    for (PurpleBlistNode *n = purple_blist_node_get_first_child(&contact->node); n != NULL; n = purple_blist_node_get_sibling_next(n)) {
+        if (PURPLE_BLIST_NODE_IS_BUDDY(n)) {
+            PurpleBuddy *b = (PurpleBuddy *)n;
+            conv_sounds(purple_find_conversation_with_account(PURPLE_CONV_TYPE_IM, purple_buddy_get_name(b), purple_buddy_get_account(b)), on);
         }
     }
 }
@@ -187,6 +243,8 @@ static gboolean connect_signals(gpointer plugin) {
     if (show_hook == 0) {
         purple_debug_warning(GOWHATSAPP_NAME, "Cannot add to the menus of groups' members: GTK's \"show\" is not found\n");
     }
+    popup_signal = g_signal_lookup("popup-menu", p_gtk_widget_get_type());
+    popup_hook = popup_signal ? g_signal_add_emission_hook(popup_signal, 0, popup_asked, NULL, NULL) : 0;
     return FALSE;
 }
 
@@ -213,7 +271,10 @@ void gowhatsapp_pidgin_member_menu_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_separator_menu_item_new) &&
         LOOK_UP(self, gtk_menu_item_set_submenu) &&
         LOOK_UP(self, gtk_menu_shell_append) &&
-        LOOK_UP(self, gtk_widget_show_all);
+        LOOK_UP(self, gtk_widget_show_all) &&
+        LOOK_UP(self, gtk_tree_view_get_selection) &&
+        LOOK_UP(self, gtk_tree_selection_get_selected) &&
+        LOOK_UP(self, gtk_tree_model_get);
     g_module_close(self);
     if (!found) {
         purple_debug_warning(GOWHATSAPP_NAME, "Cannot add to the menus of groups' members: some of Pidgin or GTK is not found\n");
@@ -233,6 +294,10 @@ void gowhatsapp_pidgin_member_menu_uninit(void) {
     if (show_hook != 0) {
         g_signal_remove_emission_hook(show_signal, show_hook);
         show_hook = 0;
+    }
+    if (popup_hook != 0) {
+        g_signal_remove_emission_hook(popup_signal, popup_hook);
+        popup_hook = 0;
     }
     if (pending.forget != 0) {
         g_source_remove(pending.forget);
