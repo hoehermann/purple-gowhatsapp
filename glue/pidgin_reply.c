@@ -71,10 +71,13 @@ static char *snippet_of(const char *text) {
     return line;
 }
 
+// The bar gone with its tab: the conversation, out of libpurple's list by now, still holds its data
 static void bar_destroyed(GtkWidget *bar, gpointer data) {
     PurpleConversation *conv = data;
-    if (g_list_find(purple_get_conversations(), conv) != NULL && purple_conversation_get_data(conv, REPLY_BAR_KEY) == bar) {
+    if (purple_conversation_get_data(conv, REPLY_BAR_KEY) == bar) {
         purple_conversation_set_data(conv, REPLY_BAR_KEY, NULL);
+        g_free(purple_conversation_get_data(conv, REPLY_TO_KEY));
+        purple_conversation_set_data(conv, REPLY_TO_KEY, NULL);
     }
 }
 
@@ -117,6 +120,10 @@ static gboolean window_key_pressed(GtkWidget *window, GdkEventKey *event, gpoint
         return FALSE;
     }
     GtkWidget *focus = p_gtk_window_get_focus((GtkWindow *)(window));
+    if (focus != NULL && g_object_get_data((GObject *)(focus), PIDGIN_UI_ENTRY_EDIT_KEY) != NULL) {
+        // a message edited in the input field: its own Escape first
+        return FALSE;
+    }
     for (GList *c = purple_get_conversations(); focus != NULL && c != NULL; c = c->next) {
         PidginConversation *gtkconv = gtkconv_of(c->data);
         if (gtkconv != NULL && gtkconv->entry == focus && purple_conversation_get_data(c->data, REPLY_BAR_KEY) != NULL) {
@@ -125,6 +132,21 @@ static gboolean window_key_pressed(GtkWidget *window, GdkEventKey *event, gpoint
         }
     }
     return FALSE;
+}
+
+// Escape in the window holding the bar reaches window_key_pressed: also in another, a tab dragged there
+static void watch_toplevel(GtkWidget *bar) {
+    GtkWidget *window = p_gtk_widget_get_toplevel(bar);
+    // GTK_WIDGET_TOPLEVEL() would check the type through gtk_object_get_type, not looked up
+    if (window == NULL || !(((GtkObject *)(window))->flags & GTK_TOPLEVEL) || g_object_get_data((GObject *)(window), REPLY_KEYS_KEY) != NULL) {
+        return;
+    }
+    g_signal_connect(window, "key-press-event", G_CALLBACK(window_key_pressed), NULL);
+    g_object_set_data((GObject *)(window), REPLY_KEYS_KEY, GINT_TO_POINTER(1));
+}
+
+static void bar_moved(GtkWidget *bar, GtkWidget *previous, gpointer data) {
+    watch_toplevel(bar);
 }
 
 void pidgin_ui_reply_set(PurpleConversation *conv, const char *id, const char *sender, const char *text) {
@@ -161,11 +183,8 @@ void pidgin_ui_reply_set(PurpleConversation *conv, const char *id, const char *s
     purple_conversation_set_data(conv, REPLY_BAR_KEY, bar);
     p_gtk_widget_show_all(bar);
 
-    GtkWidget *window = p_gtk_widget_get_toplevel(gtkconv->entry);
-    if (window != NULL && g_object_get_data((GObject *)(window), REPLY_KEYS_KEY) == NULL) {
-        g_signal_connect(window, "key-press-event", G_CALLBACK(window_key_pressed), NULL);
-        g_object_set_data((GObject *)(window), REPLY_KEYS_KEY, GINT_TO_POINTER(1));
-    }
+    watch_toplevel(bar);
+    g_signal_connect(bar, "hierarchy-changed", G_CALLBACK(bar_moved), NULL);
     p_gtk_widget_grab_focus(gtkconv->entry);
 }
 

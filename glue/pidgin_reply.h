@@ -11,6 +11,9 @@
  * Pidgin's and GTK's functions are looked up at run time; without Pidgin all of this does nothing.
  */
 
+// With the input field (a GtkWidget), while a message is edited in it: its Escape comes first
+#define PIDGIN_UI_ENTRY_EDIT_KEY "pidgin-ui-entry-edit"
+
 void pidgin_ui_reply_init(void);
 void pidgin_ui_reply_uninit(void);
 

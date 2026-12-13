@@ -64,7 +64,7 @@ static gulong popup_hook = 0;
 // with each edited message's buffer: its latest text, as HTML, against which the next edit is compared
 #define EDITED_KEY "gowhatsapp-edited-"
 // with the input field, while a message is edited in it
-#define ENTRY_EDIT_KEY "gowhatsapp-entry-edit"
+#define ENTRY_EDIT_KEY PIDGIN_UI_ENTRY_EDIT_KEY
 // the lines saying a message is being edited, between these marks
 #define EDIT_NOTICE "gowhatsapp-edit-notice"
 
