@@ -169,7 +169,8 @@ static gboolean receiving_chat_msg(PurpleAccount *account, char **sender, char *
             sounds_back_source = g_idle_add(sounds_back, NULL);
         }
     }
-    if ((*flags & PURPLE_MESSAGE_NICK) && !gtkconv->make_sound &&
+    // not for one fetched afterwards, as Pidgin plays none for those either
+    if ((*flags & PURPLE_MESSAGE_NICK) && !(*flags & (PURPLE_MESSAGE_DELAYED | PURPLE_MESSAGE_NOTIFY)) && !gtkconv->make_sound &&
         !(purple_conversation_has_focus(conv) && !purple_prefs_get_bool(PIDGIN_PREFS_ROOT "/sound/conv_focus"))) {
         purple_sound_play_event(PURPLE_SOUND_CHAT_NICK, account);
     }
