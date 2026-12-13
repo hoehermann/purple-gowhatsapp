@@ -133,9 +133,12 @@ static gboolean displaying_message(PurpleAccount *account, const char *who, char
         GtkTextIter end;
         p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &end);
         set_mark(imhtml->text_buffer, MARK_START, writing_id, &end);
-        char *marked = g_strconcat(BODY_MARKER, *message, NULL);
-        g_free(*message);
-        *message = marked;
+        // a message may mark its body itself, after a header of its own (a reply's quote), which an edit leaves
+        if (strstr(*message, BODY_MARKER) == NULL) {
+            char *marked = g_strconcat(BODY_MARKER, *message, NULL);
+            g_free(*message);
+            *message = marked;
+        }
     }
     return FALSE;
 }
@@ -578,6 +581,10 @@ static gboolean populating_popup(GSignalInvocationHint *hint, guint count, const
         if (imhtml != NULL && (GtkWidget *)(imhtml) == view) {
             conv = c->data;
         }
+    }
+    // buddies merged into one tab share its text: the message is the one of the buddy shown
+    if (conv != NULL && PIDGIN_CONVERSATION(conv)->active_conv != NULL) {
+        conv = PIDGIN_CONVERSATION(conv)->active_conv;
     }
     if (conv == NULL || menu == NULL || chat_of(conv) == NULL) {
         return TRUE;

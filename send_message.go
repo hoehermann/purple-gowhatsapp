@@ -164,7 +164,8 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	// picture may still lead the markup, and the command is not echoed
 	reply_to := ""
 	if parts := strings.SplitN(pango_message, " ", 3); len(parts) == 3 && parts[0] == "?reply" {
-		reply_to, pango_message = parts[1], parts[2]
+		// a reference typed, part of a message's text, unescaped as decompose_html unescapes the rest
+		reply_to, pango_message = html.UnescapeString(parts[1]), parts[2]
 	}
 	body_text, image_ids, err := decompose_html(pango_message)
 	if err != nil {
@@ -204,8 +205,9 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 		}
 		return true
 	}
+	// a reply's text is no command, whatever it starts with
 	is_vote, poll_reference, choices, err := parse_vote_command(pango_message)
-	if is_vote {
+	if is_vote && reply_to == "" {
 		if err != nil {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, fmt.Sprintf("Unable to vote: %v", err))
 			return false

@@ -88,7 +88,8 @@ func (handler *Handler) sender_name(sender types.JID, application_context string
 /*
  * The header a received reply gets over its text, as tdlib-purple writes one:
  * "> Sender wrote:" in bold, then "> " and the text answered on one line (its kind, if it has
- * none), linked to that message where Pidgin can scroll to it. HTML, ending in a line break.
+ * none), linked to that message where Pidgin can scroll to it. HTML, ending in a line break and
+ * the word joiner pidgin_edit.c takes for where the message's body starts.
  */
 func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) string {
 	cm := ci.GetQuotedMessage()
@@ -118,5 +119,6 @@ func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) stri
 		link := C.GOWHATSAPP_JUMP_LINK_SCHEME + account + "/" + url.PathEscape(chat.ToNonAD().String()) + "/" + url.PathEscape(id)
 		body = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), body)
 	}
-	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>", html.EscapeString(sender), body)
+	// the message's body marked as starting after it, so that an edit of the reply leaves it
+	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>\u2060", html.EscapeString(sender), body)
 }
