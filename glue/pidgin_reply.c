@@ -16,6 +16,7 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 G_GNUC_END_IGNORE_DEPRECATIONS
 
 static PurpleConversationUiOps *(*p_pidgin_conversations_get_conv_ui_ops)(void);
+static void *(*p_pidgin_conversations_get_handle)(void);
 static GtkWidget *(*p_gtk_hbox_new)(gboolean homogeneous, gint spacing);
 static GtkWidget *(*p_gtk_label_new)(const gchar *str);
 static void (*p_gtk_label_set_markup)(GtkLabel *label, const gchar *str);
@@ -238,6 +239,17 @@ void pidgin_ui_reply_menu_item(PurpleConversation *conv, void *menu, const char 
 }
 
 // A conversation gone, maybe from a tab that stays with another's: its bar goes now, while it is still there
+// A tab shared by a contact's buddies switched to another of them: the bar over its input field was the other's, given up
+static void conversation_switched(PurpleConversation *conv, gpointer data) {
+    PidginConversation *gtkconv = gtkconv_of(conv);
+    for (GList *c = purple_get_conversations(); gtkconv != NULL && c != NULL; c = c->next) {
+        PidginConversation *other = c->data != conv ? gtkconv_of(c->data) : NULL;
+        if (other != NULL && other->entry == gtkconv->entry) {
+            pidgin_ui_reply_clear(c->data);
+        }
+    }
+}
+
 static void deleting_conversation(PurpleConversation *conv, gpointer data) {
     pidgin_ui_reply_clear(conv);
 }
@@ -252,6 +264,7 @@ void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
     }
     ui_available =
         LOOK_UP(self, pidgin_conversations_get_conv_ui_ops) &&
+        LOOK_UP(self, pidgin_conversations_get_handle) &&
         LOOK_UP(self, gtk_hbox_new) &&
         LOOK_UP(self, gtk_label_new) &&
         LOOK_UP(self, gtk_label_set_markup) &&
@@ -276,6 +289,7 @@ void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
     if (ui_available) {
         before_reply = before;
         purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
+        purple_signal_connect(p_pidgin_conversations_get_handle(), "conversation-switched", plugin, PURPLE_CALLBACK(conversation_switched), NULL);
     }
 }
 

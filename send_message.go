@@ -160,10 +160,23 @@ func (handler *Handler) send_poll_vote(recipient types.JID, isGroup bool, poll_r
  * Returns true on success.
  */
 func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pango_message string) bool {
+	// a reply picked in Pidgin comes as "?reply ID " before the markup: taken off first, so that a
+	// picture may still lead the markup, and the command is not echoed
+	reply_to := ""
+	if parts := strings.SplitN(pango_message, " ", 3); len(parts) == 3 && parts[0] == "?reply" {
+		reply_to, pango_message = parts[1], parts[2]
+	}
 	body_text, image_ids, err := decompose_html(pango_message)
 	if err != nil {
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 		return false
+	}
+	if reply_to != "" {
+		if len(image_ids) > 0 {
+			handler.log.Warnf("A picture is sent without the quote of message %s: only text replies are made.", reply_to)
+		} else {
+			body_text = "?reply " + reply_to + " " + body_text
+		}
 	}
 	handler.log.Infof("After decomposing, message is „%s“ with %d images.", body_text, len(image_ids))
 	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit {
