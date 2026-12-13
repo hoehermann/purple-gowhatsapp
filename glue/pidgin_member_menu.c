@@ -151,7 +151,7 @@ static void member_picked(PurpleConversation *conv, const char *who) {
     pending.account = account;
     pending.chat = g_strdup(purple_conversation_get_name(conv));
     pending.who = g_strdup(who);
-    PurpleBuddy *buddy = purple_find_buddy(account, who);
+    PurpleBuddy *buddy = gowhatsapp_member_buddy(account, who);
     PurpleConvChatBuddy *member = purple_conv_chat_cb_find(chat, who);
     const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member != NULL ? member->alias : NULL;
     pending.alias = g_strdup(alias != NULL && *alias != '\0' ? alias : who);

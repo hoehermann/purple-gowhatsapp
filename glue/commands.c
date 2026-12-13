@@ -129,19 +129,26 @@ static gboolean names_match(const char *alias, const char *name) {
 static const gchar *find_member(PurpleConversation *conv, const gchar *name) {
     PurpleConvChat *chat = purple_conversation_get_chat_data(conv);
     GList *members = chat != NULL ? purple_conv_chat_get_users(chat) : NULL;
+    PurpleAccount *account = purple_conversation_get_account(conv);
     for (GList *m = members; m != NULL; m = m->next) {
         PurpleConvChatBuddy *member = m->data;
+        // a hidden member listed before WhatsApp told the number: by that number too
+        char *id = gowhatsapp_go_member_id(account, member->name);
         gchar *number = g_strndup(member->name, strcspn(member->name, "@"));
+        gchar *id_number = g_strndup(id, strcspn(id, "@"));
         gboolean found = purple_strequal(member->name, name) || purple_strequal(number, name) ||
+                         purple_strequal(id, name) || purple_strequal(id_number, name) ||
                          purple_strequal(member->alias, name);
+        g_free(id_number);
         g_free(number);
+        free(id);
         if (found) {
             return member->name;
         }
     }
     for (GList *m = members; m != NULL; m = m->next) {
         PurpleConvChatBuddy *member = m->data;
-        PurpleBuddy *buddy = purple_find_buddy(purple_conversation_get_account(conv), member->name);
+        PurpleBuddy *buddy = gowhatsapp_member_buddy(account, member->name);
         const char *alias = buddy != NULL ? purple_buddy_get_contact_alias(buddy) : member->alias;
         if (names_match(alias, name) || names_match(member->alias, name)) {
             return member->name;
@@ -163,7 +170,7 @@ static const char *mute_described(member_mute mute, gboolean on) {
 
 // a member as the group lists them: the buddy's alias, else the member's own
 static const char *member_label(PurpleAccount *account, PurpleConversation *conv, const char *member) {
-    PurpleBuddy *buddy = purple_find_buddy(account, member);
+    PurpleBuddy *buddy = gowhatsapp_member_buddy(account, member);
     if (buddy != NULL) {
         return purple_buddy_get_contact_alias(buddy);
     }
