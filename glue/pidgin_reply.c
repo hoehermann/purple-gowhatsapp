@@ -42,6 +42,7 @@ static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *chil
 
 static gboolean ui_available = FALSE;
 static pidgin_ui_reply_hook before_reply = NULL;
+static guint connect_source = 0;
 
 // with the PurpleConversation: the ID of the message answered, and the bar saying so
 #define REPLY_TO_KEY "pidgin-ui-reply-to"
@@ -254,6 +255,14 @@ static void deleting_conversation(PurpleConversation *conv, gpointer data) {
     pidgin_ui_reply_clear(conv);
 }
 
+// libpurple loads protocol plug-ins before it registers its conversations' signals, and Pidgin its own after
+static gboolean connect_signals(gpointer plugin) {
+    connect_source = 0;
+    purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
+    purple_signal_connect(p_pidgin_conversations_get_handle(), "conversation-switched", plugin, PURPLE_CALLBACK(conversation_switched), NULL);
+    return FALSE;
+}
+
 void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
     if (!purple_strequal(purple_core_get_ui(), "gtk-gaim")) {
         return;
@@ -288,8 +297,7 @@ void pidgin_ui_reply_init(void *plugin, pidgin_ui_reply_hook before) {
     g_module_close(self);
     if (ui_available) {
         before_reply = before;
-        purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
-        purple_signal_connect(p_pidgin_conversations_get_handle(), "conversation-switched", plugin, PURPLE_CALLBACK(conversation_switched), NULL);
+        connect_source = g_idle_add(connect_signals, plugin);
     }
 }
 
@@ -306,7 +314,11 @@ void pidgin_ui_reply_uninit(void) {
             g_object_set_data((GObject *)(window), REPLY_KEYS_KEY, NULL);
         }
     }
-    // "deleting-conversation" is disconnected with the plug-in's other signals
+    if (connect_source) {
+        g_source_remove(connect_source);
+        connect_source = 0;
+    }
+    // the signals are disconnected with the plug-in's others
     before_reply = NULL;
     ui_available = FALSE;
 }
