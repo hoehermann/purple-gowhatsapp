@@ -68,6 +68,8 @@ void gowhatsapp_assume_buddy_away(PurpleAccount *account, PurpleBuddy *buddy);
 void gowhatsapp_for_all_buddies(PurpleAccount *account, void(*func)(PurpleAccount *, PurpleBuddy *));
 
 // send_message
+void gowhatsapp_send_init(PurplePlugin *plugin);
+void gowhatsapp_send_uninit(void);
 int gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message, PurpleMessageFlags flags);
 unsigned int gowhatsapp_send_typing(PurpleConnection *pc, const gchar *who, PurpleTypingState state);
 int gowhatsapp_send_chat(PurpleConnection *pc, int id, const gchar *message, PurpleMessageFlags flags);

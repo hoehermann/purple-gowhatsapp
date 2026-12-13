@@ -3,6 +3,9 @@
 #include "pidgin_edit.h"
 #include "pidgin_reply.h"
 
+// what Pidgin takes for where a message's body starts, after a header of its own
+#define WORD_JOINER "\xe2\x81\xa0"
+
 static int
 send_message(PurpleConnection *pc, const gchar *who, const gchar *message, gboolean is_group) {
     PurpleAccount *account = purple_connection_get_account(pc);
@@ -43,6 +46,52 @@ send_edit(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
     g_free(command);
     g_free(id);
     return TRUE;
+}
+
+/*
+ * One's own message sent from here, as libpurple is about to log and show it: a reply's starts
+ * with the quote of what it answers, as a reply received does, the quote's word joiner marking
+ * where its body starts. One typed in it marks nothing, and is taken out.
+ */
+static gboolean
+writing_sent(PurpleAccount *account, const char *who, char **message, PurpleConversation *conv, PurpleMessageFlags flags) {
+    if (!purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID)
+        || !(flags & PURPLE_MESSAGE_SEND) || (flags & PURPLE_MESSAGE_REMOTE_SEND)) {
+        return FALSE;
+    }
+    char **parts = g_strsplit(*message, WORD_JOINER, -1);
+    char *text = g_strjoinv("", parts);
+    g_strfreev(parts);
+    char *quote = gowhatsapp_go_take_sent_quote(account);
+    g_free(*message);
+    *message = quote != NULL ? g_strconcat(quote, text, NULL) : g_strdup(text);
+    free(quote);
+    g_free(text);
+    return FALSE;
+}
+
+static guint connect_source = 0;
+
+// libpurple loads protocol plug-ins before it registers its conversations' signals
+static gboolean
+connect_signals(gpointer plugin) {
+    connect_source = 0;
+    purple_signal_connect(purple_conversations_get_handle(), "writing-im-msg", plugin, PURPLE_CALLBACK(writing_sent), NULL);
+    purple_signal_connect(purple_conversations_get_handle(), "writing-chat-msg", plugin, PURPLE_CALLBACK(writing_sent), NULL);
+    return FALSE;
+}
+
+void
+gowhatsapp_send_init(PurplePlugin *plugin) {
+    connect_source = g_idle_add(connect_signals, plugin);
+}
+
+void
+gowhatsapp_send_uninit(void) {
+    if (connect_source != 0) {
+        g_source_remove(connect_source);
+        connect_source = 0;
+    }
 }
 
 int

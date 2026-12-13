@@ -108,6 +108,7 @@ libpurple2_plugin_load(PurplePlugin *plugin)
     gowhatsapp_pidgin_edit_init(plugin);
     pidgin_ui_reply_init(plugin, give_up_edit);
     gowhatsapp_pidgin_jump_init();
+    gowhatsapp_send_init(plugin);
     return TRUE;
 }
 
@@ -118,6 +119,7 @@ libpurple2_plugin_unload(PurplePlugin *plugin)
     gowhatsapp_pidgin_edit_uninit();
     pidgin_ui_reply_uninit();
     gowhatsapp_pidgin_jump_uninit();
+    gowhatsapp_send_uninit();
     return TRUE;
 }
 

@@ -261,11 +261,18 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	} else {
 		// inject message back to self to indicate success
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+		// the echo of a reply starts with the quote of what it answers, as a reply received does
+		quote := ""
+		if ci := msg.GetExtendedTextMessage().GetContextInfo(); ci != nil {
+			quote = handler.quote_header(recipient, ci)
+		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// for purple's echo, written once the sending returns
 			handler.note_sent(send_response.ID)
+			handler.note_sent_quote(quote)
 		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
+			handler.note_sent_quote(quote)
 			ownJid := handler.client.Store.ID.ToNonAD().String()
 			recipientJid := recipient.ToNonAD().String()
 			msgID := send_response.ID
