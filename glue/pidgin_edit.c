@@ -133,6 +133,13 @@ static gboolean displaying_message(PurpleAccount *account, const char *who, char
         GtkTextIter end;
         p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &end);
         set_mark(imhtml->text_buffer, MARK_START, writing_id, &end);
+        // one's own has no such header: a word joiner typed in it is no marker
+        if (flags & PURPLE_MESSAGE_SEND) {
+            char **parts = g_strsplit(*message, BODY_MARKER, -1);
+            g_free(*message);
+            *message = g_strjoinv("", parts);
+            g_strfreev(parts);
+        }
         // a message may mark its body itself, after a header of its own (a reply's quote), which an edit leaves
         if (strstr(*message, BODY_MARKER) == NULL) {
             char *marked = g_strconcat(BODY_MARKER, *message, NULL);
