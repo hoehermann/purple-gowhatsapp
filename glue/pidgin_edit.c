@@ -1,6 +1,7 @@
 #include "pidgin_edit.h"
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
+#include "pidgin_reply.h"
 
 #ifdef GOWHATSAPP_PIDGIN_UI
 #include <gmodule.h>
@@ -590,6 +591,14 @@ static gboolean populating_popup(GSignalInvocationHint *hint, guint count, const
     gint trailing;
     p_gtk_text_view_get_iter_at_position((GtkTextView *)(view), &where, &trailing, buffer_x, buffer_y);
     char *id = find_message_at(((GtkIMHtml *)view)->text_buffer, &where);
+    char *target = id != NULL ? gowhatsapp_go_reply_target(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
+    if (target != NULL) {
+        // "sender\ntext", the sender's name having no line break
+        char *text_start = strchr(target, '\n');
+        *text_start = '\0';
+        pidgin_ui_reply_menu_item(conv, menu, id, target, text_start + 1);
+        free(target);
+    }
     char *text = id != NULL ? gowhatsapp_go_editable_text(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
     if (text != NULL) {
         edit_request *request = g_new0(edit_request, 1);

@@ -1,6 +1,7 @@
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
 #include "pidgin_edit.h"
+#include "pidgin_reply.h"
 
 static int
 send_message(PurpleConnection *pc, const gchar *who, const gchar *message, gboolean is_group) {
@@ -8,6 +9,23 @@ send_message(PurpleConnection *pc, const gchar *who, const gchar *message, gbool
     char *w = (char *)who; // cgo does not suport const
     char *m = (char *)message; // cgo does not suport const
     return gowhatsapp_go_send_message(account, w, m, is_group);
+}
+
+/*
+ * A message sent while the conversation's reply bar is up answers the message it names, as the
+ * "?reply" command does.
+ */
+static int
+send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, const gchar *message, gboolean is_group) {
+    char *reply_to = conv != NULL ? pidgin_ui_reply_take(conv) : NULL;
+    if (reply_to == NULL) {
+        return send_message(pc, who, message, is_group);
+    }
+    char *command = g_strdup_printf("?reply %s %s", reply_to, message);
+    int sent = send_message(pc, who, command, is_group);
+    g_free(command);
+    g_free(reply_to);
+    return sent;
 }
 
 /*
@@ -36,7 +54,7 @@ gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message,
     if (is_command(message)) {
         return execute_command(pc, message, who, NULL);
     } else {
-        int sent = send_message(pc, who, message, FALSE);
+        int sent = send_text(pc, conv, who, message, FALSE);
         if (sent > 0) {
             // libpurple writes the echo once this returns: marked as the message sent
             char *id = gowhatsapp_go_last_sent_id(purple_connection_get_account(pc));
@@ -61,7 +79,7 @@ gowhatsapp_send_chat(
             if (is_command(message)) {
                 return execute_command(pc, message, who, conv);
             } else {
-                int ret = send_message(pc, who, message, TRUE);
+                int ret = send_text(pc, conv, who, message, TRUE);
                 if (ret > 0) {
                     // Group chats need an explicit local echo since the implicit echo is implemented for direct messages only.
                     // See https://keep.imfreedom.org/pidgin/pidgin/file/v2.14.12/libpurple/conversation.c#l191.

@@ -23,6 +23,8 @@ add_library(${TARGET_NAME} SHARED
     "edit.c"
     "pidgin_edit.c"
     "pidgin_edit.h"
+    "pidgin_reply.c"
+    "pidgin_reply.h"
 )
 add_dependencies(${TARGET_NAME} libwhatsmeow)
 
