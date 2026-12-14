@@ -11,9 +11,11 @@ import (
 	"html"
 	"net/url"
 	"strings"
+	"sync"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 /*
@@ -123,4 +125,113 @@ func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) stri
 	}
 	// the message's body marked as starting after it, so that an edit of the reply leaves it
 	return fmt.Sprintf("<b>&gt; %s wrote:</b><br>&gt; %s<br>\u2060", html.EscapeString(no_joiner.Replace(sender)), body)
+}
+
+/*
+ * The context of a message answering another, as WhatsApp shows it: the message answered, by its
+ * ID or by part of its text in the chat (as "?reply" takes it), from the cache; nil if not there.
+ */
+func (handler *Handler) reply_context(chat types.JID, reply_to string) *waE2E.ContextInfo {
+	cached_message := handler.lookup_cached_message_by_id(reply_to)
+	if cached_message == nil {
+		cached_message = handler.lookup_cached_message_by_substring(chat, reply_to)
+	}
+	if cached_message == nil {
+		return nil
+	}
+	participant := cached_message.Sender.ToNonAD().String()
+	return &waE2E.ContextInfo{
+		StanzaID:      proto.String(cached_message.ID),
+		Participant:   &participant,
+		QuotedMessage: proto.Clone(&cached_message.Message).(*waE2E.Message), // its own copy, as a text reply's
+	}
+}
+
+// Where a media message keeps its context, nil for a message of no medium
+func media_context(message *waE2E.Message) **waE2E.ContextInfo {
+	switch {
+	case message == nil:
+		return nil
+	case message.ImageMessage != nil:
+		return &message.ImageMessage.ContextInfo
+	case message.VideoMessage != nil:
+		return &message.VideoMessage.ContextInfo
+	case message.PtvMessage != nil:
+		return &message.PtvMessage.ContextInfo
+	case message.AudioMessage != nil:
+		return &message.AudioMessage.ContextInfo
+	case message.DocumentMessage != nil:
+		return &message.DocumentMessage.ContextInfo
+	case message.StickerMessage != nil:
+		return &message.StickerMessage.ContextInfo
+	}
+	return nil
+}
+
+// A media message made a reply: its context the reply's, keeping when it disappears, if it does
+func set_reply_context(message *waE2E.Message, reply *waE2E.ContextInfo) {
+	context := media_context(message)
+	if context == nil || reply == nil {
+		return
+	}
+	if *context != nil && (*context).Expiration != nil && reply.Expiration == nil {
+		reply.Expiration = (*context).Expiration
+	}
+	*context = reply
+}
+
+// A received media message's quote of what it answers, if it is a reply (see quote_header)
+func (handler *Handler) media_quote(chat types.JID, message *waE2E.Message) string {
+	if context := media_context(message); context != nil && *context != nil && (*context).QuotedMessage != nil {
+		return handler.quote_header(chat, *context)
+	}
+	return ""
+}
+
+/*
+ * The reply the file sent next to a chat makes, as picked in Pidgin before the file was: by the
+ * account and the chat, taken by the sending.
+ */
+var file_replies = struct {
+	sync.Mutex
+	contexts map[string]*waE2E.ContextInfo
+}{contexts: map[string]*waE2E.ContextInfo{}}
+
+func (handler *Handler) file_reply_key(chat types.JID) string {
+	return fmt.Sprintf("%p %s", handler.account, chat.ToNonAD().String())
+}
+
+func (handler *Handler) reply_with_next_file(chat types.JID, reply *waE2E.ContextInfo) {
+	file_replies.Lock()
+	defer file_replies.Unlock()
+	file_replies.contexts[handler.file_reply_key(chat)] = reply
+}
+
+func (handler *Handler) take_file_reply(chat types.JID) *waE2E.ContextInfo {
+	file_replies.Lock()
+	defer file_replies.Unlock()
+	key := handler.file_reply_key(chat)
+	reply := file_replies.contexts[key]
+	delete(file_replies.contexts, key)
+	return reply
+}
+
+// The file sent next to who answers the message with this ID (see glue/send_file.c)
+//
+//export gowhatsapp_go_reply_with_next_file
+func gowhatsapp_go_reply_with_next_file(account *PurpleAccount, who *C.char, id *C.char) {
+	handler, ok := handlers[account]
+	if !ok {
+		return
+	}
+	chat, err := parseJID(C.GoString(who))
+	if err != nil {
+		return
+	}
+	reply := handler.reply_context(chat, C.GoString(id))
+	if reply == nil {
+		handler.log.Warnf("The file is sent without the quote of message %s: it is not found.", C.GoString(id))
+		return
+	}
+	handler.reply_with_next_file(chat, reply)
 }

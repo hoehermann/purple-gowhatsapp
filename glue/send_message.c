@@ -31,6 +31,16 @@ send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
     return sent;
 }
 
+void
+gowhatsapp_reply_with_file(PurpleAccount *account, const char *who) {
+    PurpleConversation *conv = who != NULL ? purple_find_conversation_with_account(PURPLE_CONV_TYPE_ANY, who, account) : NULL;
+    char *reply_to = conv != NULL ? pidgin_ui_reply_take(conv) : NULL;
+    if (reply_to != NULL) {
+        gowhatsapp_go_reply_with_next_file(account, (char *)who, reply_to); // cgo does not suport const
+        g_free(reply_to);
+    }
+}
+
 /*
  * A message sent while one of ours is edited in Pidgin's input field is that message's new text.
  * Nothing is echoed: the edit is shown in the message's place.

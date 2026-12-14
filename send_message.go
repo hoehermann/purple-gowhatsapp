@@ -194,12 +194,8 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 		return false
 	}
-	if reply_to != "" {
-		if len(image_ids) > 0 {
-			handler.log.Warnf("A picture is sent without the quote of message %s: only text replies are made.", reply_to)
-		} else {
-			body_text = "?reply " + reply_to + " " + body_text
-		}
+	if reply_to != "" && len(image_ids) == 0 {
+		body_text = "?reply " + reply_to + " " + body_text
 	}
 	handler.log.Infof("After decomposing, message is „%s“ with %d images.", body_text, len(image_ids))
 	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit {
@@ -215,15 +211,32 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	}
 	if len(image_ids) == 1 {
 		data := purple_imgstore_find_by_id(image_ids[0])
+		// a picture answering a message: its context the reply's, its echo with its quote
+		var reply *waE2E.ContextInfo
+		if reply_to != "" {
+			if reply = handler.reply_context(recipient, reply_to); reply == nil {
+				purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to prepare reply: Quoted message not found in cache.")
+				return false
+			}
+			handler.reply_with_next_file(recipient, reply)
+		}
 		send_response, err := handler.send_file_bytes(recipient, isGroup, data, "image", false, body_text)
 		if err != nil {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 			return false
 		}
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+		var echo_id *string
+		if reply != nil {
+			note_sent_quote(send_response.ID, handler.quote_header(recipient, reply))
+			if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
+				handler.note_sent(send_response.ID)
+			}
+			echo_id = &send_response.ID
+		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
 			// injects the original message (with the image tag)
-			purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, send_response.Timestamp, pango_message, nil)
+			purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, send_response.Timestamp, pango_message, echo_id)
 		}
 		return true
 	}

@@ -72,6 +72,8 @@ void gowhatsapp_send_init(PurplePlugin *plugin);
 void gowhatsapp_send_uninit(void);
 // The echo written next is of the reply sent with this ID, if it is one: it gets its quote (none if NULL)
 void gowhatsapp_echo_quote(const char *id);
+// A file sent to who while its conversation's reply bar is up answers the message it names
+void gowhatsapp_reply_with_file(PurpleAccount *account, const char *who);
 int gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message, PurpleMessageFlags flags);
 unsigned int gowhatsapp_send_typing(PurpleConnection *pc, const gchar *who, PurpleTypingState state);
 int gowhatsapp_send_chat(PurpleConnection *pc, int id, const gchar *message, PurpleMessageFlags flags);

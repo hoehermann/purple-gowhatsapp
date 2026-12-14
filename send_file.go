@@ -46,6 +46,8 @@ func (handler *Handler) send_file(who string, filename string) string {
 func (handler *Handler) send_file_bytes(recipient types.JID, isGroup bool, data []byte, filename string, allowDocument bool, caption string) (*whatsmeow.SendResponse, error) {
 	var err error = nil
 	var msg *waE2E.Message = nil
+	// a reply picked for it, taken whether it is sent or not
+	reply := handler.take_file_reply(recipient)
 	mimetype := http.DetectContentType(data) // Do not trust the server-supplied mime-type. The server may be misconfigured or mistaken.
 	handler.log.Infof("Attachment mime type is %s.", mimetype)
 	switch mimetype {
@@ -88,6 +90,7 @@ func (handler *Handler) send_file_bytes(recipient types.JID, isGroup bool, data 
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload file: %v", err)
 	}
+	set_reply_context(msg, reply)
 	send_response, err := handler.client.SendMessage(context.Background(), recipient, msg)
 	if err != nil {
 		return nil, fmt.Errorf("error sending file: %v", err)
