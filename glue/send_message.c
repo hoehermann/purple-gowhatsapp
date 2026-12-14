@@ -26,15 +26,20 @@ send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
     if (reply_to == NULL) {
         return send_message(pc, who, message, is_group);
     }
+    // echoed before it is sent, with no ID to take its quote by: the quote of what it answers,
+    // taken before the sending may put it out of the cache
+    PurpleAccount *account = purple_connection_get_account(pc);
+    if (purple_strequal(purple_account_get_string(account, GOWHATSAPP_ECHO_OPTION, GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS), GOWHATSAPP_ECHO_CHOICE_IMMEDIATELY)) {
+        *quote = gowhatsapp_go_reply_quote(account, (char *)who, reply_to); // cgo does not suport const
+    }
     char *command = g_strdup_printf("?reply %s %s", reply_to, message);
     int sent = send_message(pc, who, command, is_group);
     g_free(command);
-    // echoed before it is sent, with no ID to take its quote by: the quote of what it answers now
-    PurpleAccount *account = purple_connection_get_account(pc);
-    if (sent > 0 && purple_strequal(purple_account_get_string(account, GOWHATSAPP_ECHO_OPTION, GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS), GOWHATSAPP_ECHO_CHOICE_IMMEDIATELY)) {
-        *quote = gowhatsapp_go_reply_quote(account, (char *)who, reply_to); // cgo does not suport const
-    }
     g_free(reply_to);
+    if (sent <= 0) {
+        free(*quote); // from Go's C.CString
+        *quote = NULL;
+    }
     return sent;
 }
 
