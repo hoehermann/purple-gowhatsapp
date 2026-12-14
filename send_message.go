@@ -218,16 +218,16 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 				purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to prepare reply: Quoted message not found in cache.")
 				return false
 			}
-			handler.reply_with_next_file(recipient, reply)
 		}
-		send_response, err := handler.send_file_bytes(recipient, isGroup, data, "image", false, body_text)
+		send_response, err := handler.send_file_reply(recipient, isGroup, data, "image", false, body_text, reply)
 		if err != nil {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 			return false
 		}
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
 		var echo_id *string
-		if reply != nil {
+		// the quote kept only for an echo to take
+		if reply != nil && (setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) || setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)) {
 			note_sent_quote(send_response.ID, handler.quote_header(recipient, reply))
 			if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 				handler.note_sent(send_response.ID)

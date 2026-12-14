@@ -190,7 +190,8 @@ func (handler *Handler) media_quote(chat types.JID, message *waE2E.Message) stri
 
 /*
  * The reply the file sent next to a chat makes, as picked in Pidgin before the file was: by the
- * account and the chat, taken by the sending.
+ * account and the chat, put as the file's transfer starts and taken, before the file is read, in
+ * the same call (see glue/send_file.c), so that no other sending meets it.
  */
 var file_replies = struct {
 	sync.Mutex
@@ -216,22 +217,24 @@ func (handler *Handler) take_file_reply(chat types.JID) *waE2E.ContextInfo {
 	return reply
 }
 
-// The file sent next to who answers the message with this ID (see glue/send_file.c)
-//
+/*
+ * The file sent next to who, at once, answers the message with this ID (see glue/send_file.c).
+ * Returns why it cannot, the message not found, if so, else NULL; the caller frees it.
+ */
 //export gowhatsapp_go_reply_with_next_file
-func gowhatsapp_go_reply_with_next_file(account *PurpleAccount, who *C.char, id *C.char) {
+func gowhatsapp_go_reply_with_next_file(account *PurpleAccount, who *C.char, id *C.char) *C.char {
 	handler, ok := handlers[account]
 	if !ok {
-		return
+		return C.CString("Not connected.")
 	}
 	chat, err := parseJID(C.GoString(who))
 	if err != nil {
-		return
+		return C.CString(err.Error())
 	}
 	reply := handler.reply_context(chat, C.GoString(id))
 	if reply == nil {
-		handler.log.Warnf("The file is sent without the quote of message %s: it is not found.", C.GoString(id))
-		return
+		return C.CString("Unable to prepare reply: Quoted message not found in cache.")
 	}
 	handler.reply_with_next_file(chat, reply)
+	return nil
 }

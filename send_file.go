@@ -26,11 +26,13 @@ func (handler *Handler) send_file(who string, filename string) string {
 	if err != nil {
 		return fmt.Sprintf("%#v", err)
 	}
+	// a reply picked for it, taken whether it is sent or not
+	reply := handler.take_file_reply(recipient)
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return fmt.Sprintf("Failed to open %s: %v", filename, err)
 	}
-	_, err = handler.send_file_bytes(recipient, isGroup, data, filepath.Base(filename), true, "")
+	_, err = handler.send_file_reply(recipient, isGroup, data, filepath.Base(filename), true, "", reply)
 	if err != nil {
 		return err.Error()
 	}
@@ -44,10 +46,13 @@ func (handler *Handler) send_file(who string, filename string) string {
  */
 // TODO: The allowDocument parameter feels whacky. Do that check in the caller.
 func (handler *Handler) send_file_bytes(recipient types.JID, isGroup bool, data []byte, filename string, allowDocument bool, caption string) (*whatsmeow.SendResponse, error) {
+	return handler.send_file_reply(recipient, isGroup, data, filename, allowDocument, caption, nil)
+}
+
+// As send_file_bytes, the message answering the one reply quotes, if any
+func (handler *Handler) send_file_reply(recipient types.JID, isGroup bool, data []byte, filename string, allowDocument bool, caption string, reply *waE2E.ContextInfo) (*whatsmeow.SendResponse, error) {
 	var err error = nil
 	var msg *waE2E.Message = nil
-	// a reply picked for it, taken whether it is sent or not
-	reply := handler.take_file_reply(recipient)
 	mimetype := http.DetectContentType(data) // Do not trust the server-supplied mime-type. The server may be misconfigured or mistaken.
 	handler.log.Infof("Attachment mime type is %s.", mimetype)
 	switch mimetype {
