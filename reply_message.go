@@ -138,6 +138,22 @@ func (handler *Handler) reply_context(chat types.JID, reply_to string) *waE2E.Co
 		// a message of another chat is none to answer here
 		cached_message = handler.lookup_cached_message_by_substring(chat, reply_to)
 	}
+	return cached_context(cached_message)
+}
+
+/*
+ * The context of a reply to the message picked in Pidgin, by its ID only: one gone from the
+ * cache is not stood in for by another that has the ID in its text, as a reference typed may be.
+ */
+func (handler *Handler) picked_reply_context(chat types.JID, id string) *waE2E.ContextInfo {
+	cached_message := handler.lookup_cached_message_by_id(id)
+	if cached_message == nil || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
+		return nil
+	}
+	return cached_context(cached_message)
+}
+
+func cached_context(cached_message *CachedMessage) *waE2E.ContextInfo {
 	if cached_message == nil {
 		return nil
 	}
@@ -233,10 +249,32 @@ func gowhatsapp_go_reply_with_next_file(account *PurpleAccount, who *C.char, id 
 	if err != nil {
 		return C.CString(err.Error())
 	}
-	reply := handler.reply_context(chat, C.GoString(id))
+	reply := handler.picked_reply_context(chat, C.GoString(id))
 	if reply == nil {
 		return C.CString("Unable to prepare reply: Quoted message not found in cache.")
 	}
 	handler.reply_with_next_file(chat, reply)
 	return nil
+}
+
+/*
+ * The quote a reply to the message with this ID starts with, for its echo, written before it is
+ * sent when echoing at once (see glue/send_message.c); NULL if the message is not found.
+ * The caller frees it.
+ */
+//export gowhatsapp_go_reply_quote
+func gowhatsapp_go_reply_quote(account *PurpleAccount, who *C.char, id *C.char) *C.char {
+	handler, ok := handlers[account]
+	if !ok {
+		return nil
+	}
+	chat, err := parseJID(C.GoString(who))
+	if err != nil {
+		return nil
+	}
+	reply := handler.picked_reply_context(chat, C.GoString(id))
+	if reply == nil {
+		return nil
+	}
+	return C.CString(handler.quote_header(chat, reply))
 }

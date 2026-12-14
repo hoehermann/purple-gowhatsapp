@@ -1,4 +1,5 @@
 #include "gowhatsapp.h"
+#include "constants.h"
 #include "libwhatsmeow.h"
 #include "pidgin_edit.h"
 #include "pidgin_reply.h"
@@ -19,7 +20,8 @@ send_message(PurpleConnection *pc, const gchar *who, const gchar *message, gbool
  * "?reply" command does.
  */
 static int
-send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, const gchar *message, gboolean is_group) {
+send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, const gchar *message, gboolean is_group, char **quote) {
+    *quote = NULL;
     char *reply_to = conv != NULL ? pidgin_ui_reply_take(conv) : NULL;
     if (reply_to == NULL) {
         return send_message(pc, who, message, is_group);
@@ -27,6 +29,11 @@ send_text(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
     char *command = g_strdup_printf("?reply %s %s", reply_to, message);
     int sent = send_message(pc, who, command, is_group);
     g_free(command);
+    // echoed before it is sent, with no ID to take its quote by: the quote of what it answers now
+    PurpleAccount *account = purple_connection_get_account(pc);
+    if (sent > 0 && purple_strequal(purple_account_get_string(account, GOWHATSAPP_ECHO_OPTION, GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS), GOWHATSAPP_ECHO_CHOICE_IMMEDIATELY)) {
+        *quote = gowhatsapp_go_reply_quote(account, (char *)who, reply_to); // cgo does not suport const
+    }
     g_free(reply_to);
     return sent;
 }
@@ -68,14 +75,29 @@ send_edit(PurpleConnection *pc, PurpleConversation *conv, const gchar *who, cons
 // the quote the echo written next starts with, if it is a reply's
 static char *echo_quote = NULL;
 
-void
-gowhatsapp_echo_quote(const char *id) {
+// the quote, from Go, for the echo written next; freed here
+static void
+keep_echo_quote(char *quote) {
     g_free(echo_quote);
     echo_quote = NULL;
-    char *quote = id != NULL ? gowhatsapp_go_take_sent_quote((char *)id) : NULL; // cgo does not suport const
     if (quote != NULL) {
         echo_quote = g_strdup(quote);
         free(quote);
+    }
+}
+
+void
+gowhatsapp_echo_quote(const char *id) {
+    keep_echo_quote(id != NULL ? gowhatsapp_go_take_sent_quote((char *)id) : NULL); // cgo does not suport const
+}
+
+// the echo's quote: the one taken as it was sent, if echoed at once, else the one of its ID
+static void
+echo_quote_of(const char *id, char *quote) {
+    if (quote != NULL) {
+        keep_echo_quote(quote);
+    } else {
+        gowhatsapp_echo_quote(id);
     }
 }
 
@@ -134,12 +156,13 @@ gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message,
     if (is_command(message)) {
         return execute_command(pc, message, who, NULL);
     } else {
-        int sent = send_text(pc, conv, who, message, FALSE);
+        char *quote;
+        int sent = send_text(pc, conv, who, message, FALSE, &quote);
         if (sent > 0) {
             // libpurple writes the echo once this returns: marked as the message sent
             char *id = gowhatsapp_go_last_sent_id(purple_connection_get_account(pc));
             gowhatsapp_pidgin_echo_message(id);
-            gowhatsapp_echo_quote(id);
+            echo_quote_of(id, quote);
             free(id);
         }
         return sent;
@@ -160,7 +183,8 @@ gowhatsapp_send_chat(
             if (is_command(message)) {
                 return execute_command(pc, message, who, conv);
             } else {
-                int ret = send_text(pc, conv, who, message, TRUE);
+                char *quote;
+                int ret = send_text(pc, conv, who, message, TRUE, &quote);
                 if (ret > 0) {
                     // Group chats need an explicit local echo since the implicit echo is implemented for direct messages only.
                     // See https://keep.imfreedom.org/pidgin/pidgin/file/v2.14.12/libpurple/conversation.c#l191.
@@ -169,7 +193,7 @@ gowhatsapp_send_chat(
                     // marked as the message sent, where its ID is known by now
                     char *id = gowhatsapp_go_last_sent_id(account);
                     gowhatsapp_pidgin_writing_message(id);
-                    gowhatsapp_echo_quote(id);
+                    echo_quote_of(id, quote);
                     purple_conv_chat_write(conv_chat, purple_account_get_username(account), message, flags, time(NULL));
                     gowhatsapp_pidgin_writing_message(NULL);
                     free(id);
