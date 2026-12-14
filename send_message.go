@@ -52,7 +52,8 @@ func (handler *Handler) prepare_reply(chat types.JID, text string) (bool, *Cache
 	parts := strings.Split(text, " ")
 	if len(parts) >= 3 && (parts[0] == "?reply" || parts[0] == "?r") {
 		cached_message := handler.lookup_cached_message_by_id(parts[1])
-		if cached_message == nil {
+		if cached_message == nil || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
+			// a message of another chat is none to answer here
 			cached_message = handler.lookup_cached_message_by_substring(chat, parts[1])
 		}
 		text = strings.Join(parts[2:], " ")
@@ -198,7 +199,8 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 		body_text = "?reply " + reply_to + " " + body_text
 	}
 	handler.log.Infof("After decomposing, message is „%s“ with %d images.", body_text, len(image_ids))
-	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit {
+	// a reply's caption is no command, whatever it starts with
+	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit && reply_to == "" {
 		if len(image_ids) > 0 {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to edit: an edit cannot add a picture.")
 			return false

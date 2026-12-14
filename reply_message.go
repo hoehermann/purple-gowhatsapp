@@ -74,7 +74,8 @@ func gowhatsapp_go_reply_target(account *PurpleAccount, chat *C.char, id *C.char
 	if strings.TrimSpace(text) == "" {
 		text = message_kind(&cached_message.Message)
 	}
-	return C.CString(sender + "\n" + text)
+	// the sender's line breaks as spaces: the first one is where the text starts (see glue/pidgin_edit.c)
+	return C.CString(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(sender) + "\n" + text)
 }
 
 // A sender as the buddy list names them, else by number
@@ -133,7 +134,8 @@ func (handler *Handler) quote_header(chat types.JID, ci *waE2E.ContextInfo) stri
  */
 func (handler *Handler) reply_context(chat types.JID, reply_to string) *waE2E.ContextInfo {
 	cached_message := handler.lookup_cached_message_by_id(reply_to)
-	if cached_message == nil {
+	if cached_message == nil || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
+		// a message of another chat is none to answer here
 		cached_message = handler.lookup_cached_message_by_substring(chat, reply_to)
 	}
 	if cached_message == nil {
