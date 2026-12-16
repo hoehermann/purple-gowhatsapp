@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -30,8 +31,12 @@ type history_past_logs struct {
 	anchor     time.Time // the oldest the phone was asked before, zero if the newest it knows
 	rounds     int
 	count      int
-	cleared    bool // the chat cleared since: the answer is dropped
+	cleared    bool   // the chat cleared since: the answer is dropped
+	token      uint64 // the request's own, which a request made since has another of
+	target     string // the conversation asking, as Pidgin names it, which the answer goes to
 }
+
+var history_tokens atomic.Uint64
 
 /*
  * The logs reach further back than their messages with IDs (written before the plug-in wrote
@@ -56,7 +61,7 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 	if err != nil {
 		return
 	}
-	past := history_past_logs{count: int(count), anchor: time.Unix(int64(timestamp), 0)}
+	past := history_past_logs{count: int(count), anchor: time.Unix(int64(timestamp), 0), token: history_tokens.Add(1), target: chatJid}
 	if C.GoString(id) == "" {
 		past.anchor = time.Time{}
 	}
@@ -69,7 +74,7 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 	if anchor == "" {
 		// the logs have no message with an ID: before the newest the cache knows, or now
 		delete(handler.historyRequests, chatJid)
-		handler.request_history(chatJid, int(count))
+		handler.request_history_for(chatJid, int(count), past.token)
 		return
 	}
 	info := types.MessageInfo{
@@ -81,17 +86,17 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 		ID:        anchor,
 		Timestamp: time.Unix(int64(timestamp), 0),
 	}
-	handler.request_history_before(&info, int(count))
+	handler.request_history_before(&info, int(count), past.token)
 }
 
 // the phone asked for the messages before the one given, its answer to be logged
-func (handler *Handler) request_history_before(info *types.MessageInfo, count int) {
+func (handler *Handler) request_history_before(info *types.MessageInfo, count int, token uint64) {
 	handler.log.Infof("Requesting history for %s before message %s of %s, past the logs.", info.Chat, info.ID, info.Timestamp)
 	request := handler.client.BuildHistorySyncRequest(info, count)
 	go func() {
 		if _, err := handler.client.SendPeerMessage(context.Background(), request); err != nil {
 			handler.log.Warnf("Unable to request history for %s: %v", info.Chat, err)
-			handler.history_request_failed(info.Chat, info.IsGroup)
+			handler.history_request_failed(info.Chat, info.IsGroup, token)
 		}
 	}()
 }
@@ -100,11 +105,18 @@ func (handler *Handler) request_history_before(info *types.MessageInfo, count in
  * The phone could not be asked for what came before the logs: the conversation waiting for the
  * answer's end is told so, and may ask again (an end with no text is an answer with no more).
  */
-func (handler *Handler) history_request_failed(given types.JID, isGroup bool) {
+func (handler *Handler) history_request_failed(given types.JID, isGroup bool, token uint64) {
 	chat := handler.lidToPn(given, "history request")
 	for _, key := range handler.history_keys(given, chat) {
-		if _, pending := history_to_log.LoadAndDelete(key); pending {
-			purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "failed", "")
+		// the request that failed, not one made since
+		value, pending := history_to_log.Load(key)
+		past, _ := value.(history_past_logs)
+		if pending && past.token == token && history_to_log.CompareAndDelete(key, value) {
+			target := past.target
+			if target == "" {
+				target = chat.ToNonAD().String()
+			}
+			purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "failed", "")
 			return
 		}
 	}
@@ -158,27 +170,38 @@ func (handler *Handler) history_clearing(given types.JID, chat types.JID, pass_o
 	// under the JID as given, and the phone number, which a request or its answer may each have
 	for _, key := range handler.history_keys(given, chat) {
 		history_clears[key]++
-		if _, pending := history_to_log.Load(key); pending {
-			history_to_log.Store(key, history_past_logs{cleared: true})
+		if value, pending := history_to_log.Load(key); pending {
+			past, _ := value.(history_past_logs)
+			past.cleared = true
+			history_to_log.Store(key, past)
 		}
 	}
 	pass_on()
 }
 
 /*
- * The keys a request of a chat may be pending under: its phone number, the JID given, and the
- * phone number's LID, under which a request was kept while the phone number was not known
+ * The JIDs a chat may go by: its phone number, the JID given, and the phone number's LID, under
+ * which a request was kept, or a message cached, while the phone number was not known
  */
-func (handler *Handler) history_keys(given types.JID, chat types.JID) []string {
-	keys := []string{account_chat(handler.account, chat)}
+func (handler *Handler) chat_aliases(given types.JID, chat types.JID) []types.JID {
+	aliases := []types.JID{chat.ToNonAD()}
 	if given.ToNonAD() != chat.ToNonAD() {
-		keys = append(keys, account_chat(handler.account, given))
+		aliases = append(aliases, given.ToNonAD())
 	}
 	if chat.Server == types.DefaultUserServer {
 		lid, err := handler.client.Store.LIDs.GetLIDForPN(context.TODO(), chat.ToNonAD())
 		if err == nil && !lid.IsEmpty() && lid.ToNonAD() != given.ToNonAD() {
-			keys = append(keys, account_chat(handler.account, lid))
+			aliases = append(aliases, lid.ToNonAD())
 		}
+	}
+	return aliases
+}
+
+// the keys a request of a chat may be pending under, by its JIDs
+func (handler *Handler) history_keys(given types.JID, chat types.JID) []string {
+	keys := []string{}
+	for _, alias := range handler.chat_aliases(given, chat) {
+		keys = append(keys, account_chat(handler.account, alias))
 	}
 	return keys
 }
@@ -215,6 +238,11 @@ func purple_log_history_message(account *PurpleAccount, chat string, isGroup boo
  * request points at the present moment and names no message.
  */
 func (handler *Handler) request_history(chatJid string, count int) {
+	handler.request_history_for(chatJid, count, 0)
+}
+
+// as request_history; for Pidgin, past its logs, with the request's token (0 for none)
+func (handler *Handler) request_history_for(chatJid string, count int, token uint64) {
 	if count <= 0 || chatJid == "" {
 		return
 	}
@@ -277,7 +305,9 @@ func (handler *Handler) request_history(chatJid string, count int) {
 		if err != nil {
 			handler.log.Warnf("Unable to request history for %s: %v", chatJid, err)
 			// asked for Pidgin, past its logs, with no message of them to start before
-			handler.history_request_failed(chat, info.IsGroup)
+			if token != 0 {
+				handler.history_request_failed(chat, info.IsGroup, token)
+			}
 		}
 	}()
 }
@@ -506,11 +536,16 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 		}
 		clears := history_clear_count(key)
 		past_value, to_log := history_to_log.LoadAndDelete(key)
+		// the conversation that asked, as Pidgin names it (a LID, its phone number not known then)
+		target := chat.ToNonAD().String()
+		if asked, _ := past_value.(history_past_logs); to_log && asked.target != "" {
+			target = asked.target
+		}
 		if to_log {
 			past, _ := past_value.(history_past_logs)
 			if past.cleared {
 				handler.log.Infof("History for %s: an answer of before the chat was cleared, dropped.", chat)
-				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 				continue
 			}
 			if !past.logs_start.IsZero() {
@@ -533,7 +568,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				handler.log.Infof("History for %s: an answer reaching no further back than %s, dropped.", chat, past.anchor)
 				if history_keep_pending(key, past, clears) == history_cleared {
 					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
-					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+					purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 				}
 				refresh_reactions(nil)
 				continue
@@ -545,10 +580,10 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				switch history_keep_pending(key, past, clears) {
 				case history_kept:
 					// as many as the phone gives at once, to get past the logs in fewer rounds
-					handler.request_history_before(oldest, max(past.count, history_round_count))
+					handler.request_history_before(oldest, max(past.count, history_round_count), past.token)
 				case history_cleared:
 					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
-					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+					purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 				case history_superseded:
 					// asked anew meanwhile: that request goes on, and this one with it
 					handler.log.Infof("History for %s: asked anew as the answer came, not asked on.", chat)
@@ -579,7 +614,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			if history_clears[key] != clears {
 				history_clear_mutex.Unlock()
 				handler.log.Infof("History for %s: the chat was cleared as the answer came, dropped.", chat)
-				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 				continue
 			}
 			// before the oldest of the logs: a log of its own, then the conversation goes on into it
@@ -591,9 +626,9 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 						name = alias
 					}
 				}
-				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, entry.sender.ToNonAD().String(), name, ours, entry.timestamp, escape_text(entry.text), entry.id)
+				purple_log_history_message(handler.account, target, isGroup, entry.sender.ToNonAD().String(), name, ours, entry.timestamp, escape_text(entry.text), entry.id)
 			}
-			purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+			purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 			history_clear_mutex.Unlock()
 			refresh_reactions(entries)
 			continue

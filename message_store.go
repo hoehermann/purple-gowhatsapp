@@ -12,6 +12,7 @@ import (
 	"html"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -407,10 +408,11 @@ func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID)
 func (handler *Handler) handle_clear_chat(given types.JID, deleted bool) {
 	chat := handler.lidToPn(given, "cleared").ToNonAD()
 	handler.store_cleared(chat)
-	// nor found in memory any more
+	// nor found in memory any more, by any of its JIDs (cached under a LID, its phone number not known then)
+	aliases := handler.chat_aliases(given, chat)
 	handler.cacheMutex.Lock()
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		if handler.cachedMessages[i].Chat.ToNonAD() == chat {
+		if slices.Contains(aliases, handler.cachedMessages[i].Chat.ToNonAD()) {
 			handler.cachedMessages = append(handler.cachedMessages[:i], handler.cachedMessages[i+1:]...)
 		}
 	}

@@ -1991,13 +1991,20 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
     PurpleLogType type = gwamsg->isGroup ? PURPLE_LOG_CHAT : PURPLE_LOG_IM;
     char *key = g_strdup_printf("%s\t%s", purple_account_get_username(gwamsg->account), gwamsg->remoteJid);
     if (gwamsg->messageId != NULL && gwamsg->messageId[0] != '\0') {
-        if (!phone_log_wanted(gwamsg) || !phone_log_readable()) {
-            // logging turned off, or to other than HTML, since the phone was asked: its answer is
-            // not kept, and may be asked for again
+        /*
+         * Kept or not as a whole, as decided at its first message: logging turned off, or to other
+         * than HTML, since the phone was asked, the answer is not kept, and may be asked for again,
+         * with no gap left in what is kept
+         */
+        PurpleLog *log = g_hash_table_lookup(phone_logs, key);
+        if (log == NULL && g_hash_table_contains(phone_skipped, key)) {
+            g_free(key);
+            return;
+        }
+        if (log == NULL && (!phone_log_wanted(gwamsg) || !phone_log_readable())) {
             g_hash_table_add(phone_skipped, key);
             return;
         }
-        PurpleLog *log = g_hash_table_lookup(phone_logs, key);
         if (log == NULL) {
             log = purple_log_new(type, gwamsg->remoteJid, gwamsg->account, NULL, gwamsg->timestamp, NULL);
             g_hash_table_insert(phone_logs, g_strdup(key), log);
