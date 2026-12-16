@@ -2492,11 +2492,18 @@ static void close_info_windows(void) {
 static gboolean (*p_gtk_imhtml_class_register_protocol)(const char *name, gboolean (*activate)(GtkIMHtml *imhtml, GtkIMHtmlLink *link), gboolean (*context_menu)(GtkIMHtml *imhtml, GtkIMHtmlLink *link, GtkWidget *menu));
 static const char *(*p_gtk_imhtml_link_get_url)(GtkIMHtmlLink *link);
 static gboolean versions_links = FALSE;
-static GList *versions_windows = NULL;
+static GHashTable *versions_windows = NULL; // of versions_window, by account, chat and message
+
+typedef struct {
+    char *key;
+    GtkWidget *window;
+    GtkWidget *text;
+} versions_window;
 
 typedef struct {
     char *message_marker; // <!--gowhatsapp-message ID-->
     char *edit_marker;    // <!--gowhatsapp-edit ID-->
+    gboolean pictured;    // the message, as sent, shows pictures: its edits are of their caption
 } versions_of;
 
 static VersionPart find_version(const LoggedLine *line, gpointer data) {
@@ -2510,8 +2517,9 @@ static VersionPart find_version(const LoggedLine *line, gpointer data) {
             text = t;
         }
         if (text != NULL) {
+            // the message is never logged again after the notice: an empty text is a caption taken out
             const char *start = text + strlen(GOWHATSAPP_TEXT_MARKER);
-            part.kind = start == edit ? VERSION_PART_EDIT_FOLLOWS : VERSION_PART_EDIT;
+            part.kind = of->pictured ? VERSION_PART_CAPTION_EDIT : VERSION_PART_EDIT;
             part.start = start - line->html;
             part.end = edit - line->html;
         }
@@ -2530,6 +2538,8 @@ static VersionPart find_version(const LoggedLine *line, gpointer data) {
         part.kind = VERSION_PART_MESSAGE;
         part.start = body - line->html;
         part.end = message - line->html;
+        const char *picture = strstr(body, "<img ");
+        of->pictured = picture != NULL && picture < message;
     }
     return part;
 }
@@ -2573,7 +2583,12 @@ static GPtrArray *lines_of_message(PurpleAccount *account, const char *name, gbo
 }
 
 static void versions_window_destroyed(GtkWidget *widget, gpointer data) {
-    versions_windows = g_list_remove(versions_windows, widget);
+    versions_window *window = data;
+    if (versions_windows != NULL) {
+        g_hash_table_remove(versions_windows, window->key);
+    }
+    g_free(window->key);
+    g_free(window);
 }
 
 static void open_versions_window(PurpleAccount *account, const char *name, const char *id) {
@@ -2587,25 +2602,40 @@ static void open_versions_window(PurpleAccount *account, const char *name, const
     g_ptr_array_free(lines, TRUE);
     g_free(of.message_marker);
     g_free(of.edit_marker);
-    GtkWidget *window = p_gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    char *chat_title = info_title(account, name, is_chat);
-    char *title = g_strdup_printf("Versions of a message in %s", chat_title);
-    p_gtk_window_set_title((GtkWindow *)window, title);
-    g_free(title);
-    g_free(chat_title);
-    p_gtk_window_set_default_size((GtkWindow *)window, 500, 400);
-    GdkPixbuf *icon = info_icon(account, name, is_chat);
-    if (icon != NULL) {
-        p_gtk_window_set_icon((GtkWindow *)window, icon);
-        g_object_unref(icon);
+    // opened again: written anew, as the log has it now, and brought up
+    if (versions_windows == NULL) {
+        versions_windows = g_hash_table_new(g_str_hash, g_str_equal);
     }
-    GtkWidget *text = NULL, *toolbar = NULL, *scrolled = NULL;
-    GtkWidget *page = p_pidgin_create_imhtml(FALSE, &text, &toolbar, &scrolled);
-    p_gtk_imhtml_set_format_functions((GtkIMHtml *)text, GTK_IMHTML_ALL);
-    p_gtk_container_add((GtkContainer *)window, page);
-    versions_windows = g_list_prepend(versions_windows, window);
-    g_signal_connect(window, "destroy", G_CALLBACK(versions_window_destroyed), NULL);
-    p_gtk_widget_show_all(window);
+    char *key = g_strdup_printf("%s\t%s\t%s", purple_account_get_username(account), name, id);
+    versions_window *open = g_hash_table_lookup(versions_windows, key);
+    if (open == NULL) {
+        open = g_new0(versions_window, 1);
+        open->key = key;
+        open->window = p_gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        char *chat_title = info_title(account, name, is_chat);
+        char *title = g_strdup_printf("Versions of a message in %s", chat_title);
+        p_gtk_window_set_title((GtkWindow *)open->window, title);
+        g_free(title);
+        g_free(chat_title);
+        p_gtk_window_set_default_size((GtkWindow *)open->window, 500, 400);
+        GdkPixbuf *icon = info_icon(account, name, is_chat);
+        if (icon != NULL) {
+            p_gtk_window_set_icon((GtkWindow *)open->window, icon);
+            g_object_unref(icon);
+        }
+        GtkWidget *toolbar = NULL, *scrolled = NULL;
+        GtkWidget *page = p_pidgin_create_imhtml(FALSE, &open->text, &toolbar, &scrolled);
+        p_gtk_imhtml_set_format_functions((GtkIMHtml *)open->text, GTK_IMHTML_ALL);
+        p_gtk_container_add((GtkContainer *)open->window, page);
+        g_hash_table_insert(versions_windows, open->key, open);
+        g_signal_connect(open->window, "destroy", G_CALLBACK(versions_window_destroyed), open);
+        p_gtk_widget_show_all(open->window);
+    } else {
+        g_free(key);
+        p_gtk_imhtml_delete((GtkIMHtml *)open->text, NULL, NULL);
+        p_gtk_window_present((GtkWindow *)open->window);
+    }
+    GtkWidget *text = open->text;
     // the changes marked as an edit in the conversation marks them
     char *removed_color = tint_background(text, 0xFFFF, 0, 0);
     char *added_color = tint_background(text, 0, 0xC0C0, 0);
@@ -2641,10 +2671,17 @@ static gboolean versions_link_clicked(GtkIMHtml *imhtml, GtkIMHtmlLink *link) {
 }
 
 static void close_versions_windows(void) {
-    while (versions_windows != NULL) {
-        // its handler takes it out of the list
-        p_gtk_widget_destroy(versions_windows->data);
+    if (versions_windows == NULL) {
+        return;
     }
+    GList *windows = g_hash_table_get_values(versions_windows);
+    for (GList *w = windows; w != NULL; w = w->next) {
+        // its handler takes it out of the table and frees it
+        p_gtk_widget_destroy(((versions_window *)w->data)->window);
+    }
+    g_list_free(windows);
+    g_hash_table_destroy(versions_windows);
+    versions_windows = NULL;
 }
 
 static void core_quitting(gpointer data) {

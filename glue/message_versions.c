@@ -1,6 +1,7 @@
 #include "message_versions.h"
 #include "gowhatsapp.h"
 #include "pidgin_edit.h"
+#include <stdlib.h>
 #include <string.h>
 
 static void unreference_images(GArray *imageIds) {
@@ -32,6 +33,24 @@ void message_version_free(MessageVersion *version) {
     g_free(version);
 }
 
+// The pictures of a version's HTML, as the image store has them ("<img id=...>"), each referenced again for another
+static char *pictures_of(const MessageVersion *version, GArray *imageIds) {
+    GString *pictures = g_string_new(NULL);
+    for (const char *img = strstr(version->html, "<img id=\""); img != NULL; img = strstr(img + 1, "<img id=\"")) {
+        const char *end = strchr(img, '>');
+        if (end == NULL) {
+            break;
+        }
+        int id = atoi(img + strlen("<img id=\""));
+        if (id > 0) {
+            purple_imgstore_ref_by_id(id);
+            g_array_append_val(imageIds, id);
+        }
+        g_string_append_len(pictures, img, end + 1 - img);
+    }
+    return g_string_free(pictures, FALSE);
+}
+
 GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer data) {
     GPtrArray *versions = g_ptr_array_new_with_free_func((GDestroyNotify)message_version_free);
     gboolean editFollows = FALSE;
@@ -54,10 +73,18 @@ GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer da
         version->html = g_strndup(line->html + part.start, end > part.start ? end - part.start : 0);
         version->imageIds = line->imageIds;
         line->imageIds = NULL;
-        version->edit = part.kind == VERSION_PART_EDIT || editFollows || versions->len > 0;
+        version->edit = part.kind == VERSION_PART_EDIT || part.kind == VERSION_PART_CAPTION_EDIT || editFollows || versions->len > 0;
         editFollows = FALSE;
-        // as a message logged again with only its reactions changed
         MessageVersion *last = versions->len > 0 ? g_ptr_array_index(versions, versions->len - 1) : NULL;
+        if (part.kind == VERSION_PART_CAPTION_EDIT && last != NULL) {
+            // the pictures as before, the new caption (if any) under them
+            char *pictures = pictures_of(last, version->imageIds);
+            char *captioned = g_strdup_printf("%s%s%s", pictures, pictures[0] != '\0' && version->html[0] != '\0' ? "<br>" : "", version->html);
+            g_free(version->html);
+            version->html = captioned;
+            g_free(pictures);
+        }
+        // as a message logged again with only its reactions changed
         if (last != NULL && purple_strequal(last->html, version->html)) {
             message_version_free(version);
             continue;

@@ -31,6 +31,7 @@ typedef enum {
     VERSION_PART_MESSAGE,      // the message itself, logged as sent, or again after an edit's notice
     VERSION_PART_EDIT,         // an edit's notice, giving the new version
     VERSION_PART_EDIT_FOLLOWS, // an edit's notice, the message following it, logged again as edited
+    VERSION_PART_CAPTION_EDIT, // an edit's notice, giving a picture's new caption (empty: taken out)
 } VersionPartKind;
 
 typedef struct {
@@ -50,7 +51,8 @@ void message_version_free(MessageVersion *version);
 /*
  * The versions, oldest first, of the lines (of LoggedLine, oldest first), as a GPtrArray freeing
  * them; the pictures of other lines unreferenced. One that repeats the version before it is left
- * out.
+ * out. A new caption goes under the pictures of the version before it, as the log has the caption
+ * only.
  */
 GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer data);
 
