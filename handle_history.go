@@ -102,7 +102,7 @@ func (handler *Handler) request_history_before(info *types.MessageInfo, count in
  */
 func (handler *Handler) history_request_failed(given types.JID, isGroup bool) {
 	chat := handler.lidToPn(given, "history request")
-	for _, key := range history_keys(handler.account, given, chat) {
+	for _, key := range handler.history_keys(given, chat) {
 		if _, pending := history_to_log.LoadAndDelete(key); pending {
 			purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "failed", "")
 			return
@@ -156,7 +156,7 @@ func (handler *Handler) history_clearing(given types.JID, chat types.JID, pass_o
 	history_clear_mutex.Lock()
 	defer history_clear_mutex.Unlock()
 	// under the JID as given, and the phone number, which a request or its answer may each have
-	for _, key := range history_keys(handler.account, given, chat) {
+	for _, key := range handler.history_keys(given, chat) {
 		history_clears[key]++
 		if _, pending := history_to_log.Load(key); pending {
 			history_to_log.Store(key, history_past_logs{cleared: true})
@@ -165,10 +165,20 @@ func (handler *Handler) history_clearing(given types.JID, chat types.JID, pass_o
 	pass_on()
 }
 
-func history_keys(account *PurpleAccount, given types.JID, chat types.JID) []string {
-	keys := []string{account_chat(account, chat)}
+/*
+ * The keys a request of a chat may be pending under: its phone number, the JID given, and the
+ * phone number's LID, under which a request was kept while the phone number was not known
+ */
+func (handler *Handler) history_keys(given types.JID, chat types.JID) []string {
+	keys := []string{account_chat(handler.account, chat)}
 	if given.ToNonAD() != chat.ToNonAD() {
-		keys = append(keys, account_chat(account, given))
+		keys = append(keys, account_chat(handler.account, given))
+	}
+	if chat.Server == types.DefaultUserServer {
+		lid, err := handler.client.Store.LIDs.GetLIDForPN(context.TODO(), chat.ToNonAD())
+		if err == nil && !lid.IsEmpty() && lid.ToNonAD() != given.ToNonAD() {
+			keys = append(keys, account_chat(handler.account, lid))
+		}
 	}
 	return keys
 }
@@ -488,7 +498,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 		 * taken: cleared after, it is not logged.
 		 */
 		key := account_chat(handler.account, chat)
-		for _, other := range history_keys(handler.account, given, chat) {
+		for _, other := range handler.history_keys(given, chat) {
 			if _, pending := history_to_log.Load(other); pending {
 				key = other
 				break
