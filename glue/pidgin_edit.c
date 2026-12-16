@@ -1765,9 +1765,10 @@ static char *day_half_mark(int hour) {
  * (04:45:17, 04시 45분 17초), a date before them or not, and in a 12-hour locale the locale's
  * mark of the afternoon or the morning before or after them (as AM or PM, if not the locale's)
  */
-static gboolean logged_clock(const char *start, const char *end, int *h, int *m, int *s) {
+static gboolean logged_clock(const char *start, const char *end, int *h, int *m, int *s, GDate *date) {
     char *text = g_strndup(start, end - start);
     int numbers[3] = {0};
+    const char *starts[3] = {NULL};
     int found_numbers = 0;
     const char *clock_end = NULL;
     for (const char *p = text; *p != '\0'; p++) {
@@ -1775,6 +1776,9 @@ static gboolean logged_clock(const char *start, const char *end, int *h, int *m,
             numbers[0] = numbers[1];
             numbers[1] = numbers[2];
             numbers[2] = (int)strtol(p, NULL, 10);
+            starts[0] = starts[1];
+            starts[1] = starts[2];
+            starts[2] = p;
             found_numbers++;
             for (clock_end = p; g_ascii_isdigit(*clock_end); clock_end++) {
             }
@@ -1786,9 +1790,25 @@ static gboolean logged_clock(const char *start, const char *end, int *h, int *m,
         *m = numbers[1];
         *s = numbers[2];
     }
+    char *pm = day_half_mark(13);
+    char *am = day_half_mark(1);
+    if (found && found_numbers > 3 && date != NULL) {
+        /*
+         * A date before the time (a message logged later than it came, %x %X): read as the
+         * locale writes it, without a mark of the afternoon or the morning
+         */
+        char *date_text = g_strndup(text, starts[0] - text);
+        for (int i = 0; i < 2; i++) {
+            const char *mark = i == 0 ? pm : am;
+            char *at = mark[0] != '\0' ? strstr(date_text, mark) : NULL;
+            if (at != NULL) {
+                memset(at, ' ', strlen(mark));
+            }
+        }
+        g_date_set_parse(date, date_text);
+        g_free(date_text);
+    }
     if (found && *h <= 12) {
-        char *pm = day_half_mark(13);
-        char *am = day_half_mark(1);
         gboolean afternoon = FALSE, morning = FALSE;
         if (pm[0] != '\0' && !purple_strequal(pm, am)) {
             afternoon = strstr(text, pm) != NULL;
@@ -1807,9 +1827,9 @@ static gboolean logged_clock(const char *start, const char *end, int *h, int *m,
         } else if (morning && *h == 12) {
             *h = 0;
         }
-        g_free(pm);
-        g_free(am);
     }
+    g_free(pm);
+    g_free(am);
     g_free(text);
     return found;
 }
@@ -1825,13 +1845,22 @@ static time_t logged_time(const char *path, const char *line) {
         const char *time_start = strstr(line, LOG_TIME_START);
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         int h = hour, m = minute, s = second;
+        GDate *date = g_date_new();
         if (time_end != NULL) {
-            logged_clock(time_start + strlen(LOG_TIME_START), time_end, &h, &m, &s);
+            logged_clock(time_start + strlen(LOG_TIME_START), time_end, &h, &m, &s, date);
         }
+        // a line's own date, as given; else the log's
+        gboolean dated = g_date_valid(date);
+        if (dated) {
+            year = g_date_get_year(date);
+            month = g_date_get_month(date);
+            day = g_date_get_day(date);
+        }
+        g_date_free(date);
         GDateTime *at = g_date_time_new(zone, year, month, day, h, m, s);
         if (at != NULL) {
             when = g_date_time_to_unix(at);
-            if (hour * 3600 + minute * 60 + second - (h * 3600 + m * 60 + s) > 12 * 3600) {
+            if (!dated && hour * 3600 + minute * 60 + second - (h * 3600 + m * 60 + s) > 12 * 3600) {
                 // past midnight, in a log begun the day before (a little before the log's opening
                 // is a message come late, the log opened as it came)
                 when += 24 * 3600;
