@@ -1208,6 +1208,7 @@ typedef struct {
     guint idle;
     gboolean asked_phone;   // past the oldest log, the phone was asked for what came before
     time_t awaiting_phone;  // since when its answer is awaited; 0 if answered
+    guint64 phone_token;    // the request awaited, as the Go part counts them
 } history_state;
 
 typedef struct {
@@ -1957,7 +1958,7 @@ static void ask_phone(PurpleConversation *conv, history_state *state) {
     time_t when = 0, start = 0;
     oldest_logged(conv, &id, &ours, &when, &start);
     purple_debug_info(GOWHATSAPP_NAME, "Asking the phone for %d messages of %s before %s.\n", count, purple_conversation_get_name(conv), id != NULL ? id : "the newest it knows");
-    gowhatsapp_go_request_history_before(account, (char *)purple_conversation_get_name(conv), id != NULL ? id : "", ours, (long)when, (long)start, count);
+    state->phone_token = gowhatsapp_go_request_history_before(account, (char *)purple_conversation_get_name(conv), id != NULL ? id : "", ours, (long)when, (long)start, count);
     g_free(id);
 }
 
@@ -2042,11 +2043,18 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
      * opened, or not to be written): asked for again when scrolled to the top again; an answer
      * with no messages is the end of what the phone has
      */
-    gboolean failed = (gwamsg->text != NULL && gwamsg->text[0] != '\0') || (opened && path == NULL) || skipped;
+    gboolean send_failed = gwamsg->text != NULL && gwamsg->text[0] != '\0';
+    gboolean failed = send_failed || (opened && path == NULL) || skipped;
     PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
     GtkIMHtml *imhtml = NULL;
     history_state *state = conv != NULL ? history_of(conv, &imhtml) : NULL;
     purple_debug_info(GOWHATSAPP_NAME, "The phone's answer for %s %s.\n", gwamsg->remoteJid, failed ? "was not had" : path != NULL ? "is logged" : "has nothing more");
+    if (state != NULL && send_failed && g_ascii_strtoull(gwamsg->senderJid != NULL ? gwamsg->senderJid : "", NULL, 10) != state->phone_token) {
+        // a request given up on, failing after the conversation asked anew: that one is still awaited
+        purple_debug_info(GOWHATSAPP_NAME, "An earlier request for %s failed; a later one is awaited.\n", gwamsg->remoteJid);
+        g_free(path);
+        return;
+    }
     if (state != NULL) {
         state->awaiting_phone = 0;
     }

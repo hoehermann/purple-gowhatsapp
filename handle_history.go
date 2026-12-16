@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,15 +52,15 @@ const history_round_count = 50
  * its ID, whether ours and when, as the logs have it; with no ID, as request_history does.
  */
 //export gowhatsapp_go_request_history_before
-func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, id *C.char, from_me C.int, timestamp C.long, logs_start C.long, count C.int) {
+func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, id *C.char, from_me C.int, timestamp C.long, logs_start C.long, count C.int) C.ulonglong {
 	handler, ok := handlers[account]
 	if !ok || handler.client.Store.ID == nil {
-		return
+		return 0
 	}
 	chatJid := C.GoString(chat)
 	jid, err := parseJID(chatJid)
 	if err != nil {
-		return
+		return 0
 	}
 	past := history_past_logs{count: int(count), anchor: time.Unix(int64(timestamp), 0), token: history_tokens.Add(1), target: chatJid}
 	if C.GoString(id) == "" {
@@ -75,7 +76,7 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 		// the logs have no message with an ID: before the newest the cache knows, or now
 		delete(handler.historyRequests, chatJid)
 		handler.request_history_for(chatJid, int(count), past.token)
-		return
+		return C.ulonglong(past.token)
 	}
 	info := types.MessageInfo{
 		MessageSource: types.MessageSource{
@@ -87,6 +88,8 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 		Timestamp: time.Unix(int64(timestamp), 0),
 	}
 	handler.request_history_before(&info, int(count), past.token)
+	// for the conversation to know a failure of this request from one of a request before
+	return C.ulonglong(past.token)
 }
 
 // the phone asked for the messages before the one given, its answer to be logged
@@ -116,7 +119,8 @@ func (handler *Handler) history_request_failed(given types.JID, isGroup bool, to
 			if target == "" {
 				target = chat.ToNonAD().String()
 			}
-			purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "failed", "")
+			// the request's token as the sender: the conversation may have asked anew meanwhile
+			purple_log_history_message(handler.account, target, isGroup, strconv.FormatUint(token, 10), "", false, time.Time{}, "failed", "")
 			return
 		}
 	}
