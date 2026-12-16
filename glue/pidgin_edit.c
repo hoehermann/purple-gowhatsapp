@@ -2083,6 +2083,25 @@ gboolean gowhatsapp_pidgin_history_available(void) {
     return ui_available;
 }
 
+static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
+    return g_str_has_prefix(key, prefix);
+}
+
+/*
+ * The answers of the phone an account was getting as its connection closed: their ends will not
+ * come (the bridge drops what comes for no connection), and an answer after connecting anew
+ * decides for itself whether it is kept
+ */
+void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
+    if (phone_logs == NULL) {
+        return;
+    }
+    char *prefix = g_strdup_printf("%s\t", purple_account_get_username(account));
+    g_hash_table_foreach_remove(phone_logs, of_account, prefix); // closes the logs
+    g_hash_table_foreach_remove(phone_skipped, of_account, prefix);
+    g_free(prefix);
+}
+
 static gboolean load_earlier(gpointer data) {
     PurpleConversation *conv = data;
     GtkIMHtml *imhtml;
@@ -2473,6 +2492,8 @@ void gowhatsapp_pidgin_edit_uninit(void) {
 void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
 }
 void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
+}
+void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
 }
 gboolean gowhatsapp_pidgin_history_available(void) {
     return FALSE;

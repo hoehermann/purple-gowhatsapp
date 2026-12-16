@@ -1,5 +1,6 @@
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_login
+#include "pidgin_edit.h" // for gowhatsapp_pidgin_history_forget
 
 void
 gowhatsapp_login(PurpleAccount *account)
@@ -73,6 +74,7 @@ gowhatsapp_close(PurpleConnection *pc)
     char *username = (char *)purple_account_get_username(account); // cgo does not suport const
     char *user_dir = (char *)purple_user_dir(); // cgo does not suport const
     gowhatsapp_go_close(account, user_dir, username);
+    gowhatsapp_pidgin_history_forget(account);
     
     WhatsappProtocolData *wpd = (WhatsappProtocolData *)purple_connection_get_protocol_data(pc);
     purple_connection_set_protocol_data(pc, NULL);

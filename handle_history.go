@@ -210,6 +210,14 @@ func (handler *Handler) history_keys(given types.JID, chat types.JID) []string {
 	return keys
 }
 
+// as show_reactions, to the conversation so named (a LID, its phone number not known as it opened)
+func (handler *Handler) show_reactions_in(conversation string, isGroup bool, id types.MessageID) {
+	store := handler.reaction_store()
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	purple_show_reactions(handler.account, conversation, isGroup, id, handler.reactions_text(store, id))
+}
+
 func account_chat(account *PurpleAccount, chat types.JID) string {
 	return fmt.Sprintf("%p\t%s", account, chat.ToNonAD().String())
 }
@@ -515,14 +523,15 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 		 * is not this client's place to overrule that. An answer that brought no
 		 * messages marks no gap, so the cache stays out of it entirely. */
 		// the reactions to messages shown already, which no line written anew brings
-		refresh_reactions := func(written []historyEntry) {
+		// shown in the conversation that asked, as Pidgin names it; kept under the chat's own JID
+		refresh_reactions := func(target string, written []historyEntry) {
 			new_lines := map[types.MessageID]bool{}
 			for _, entry := range written {
 				new_lines[entry.id] = true
 			}
 			for id := range reacted {
 				if !new_lines[id] {
-					handler.show_reactions(chat, isGroup, id)
+					handler.show_reactions_in(target, isGroup, id)
 				}
 			}
 		}
@@ -574,7 +583,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
 					purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 				}
-				refresh_reactions(nil)
+				refresh_reactions(target, nil)
 				continue
 			}
 			if len(entries) == 0 && oldest != nil && past.rounds < history_rounds_max {
@@ -592,7 +601,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 					// asked anew meanwhile: that request goes on, and this one with it
 					handler.log.Infof("History for %s: asked anew as the answer came, not asked on.", chat)
 				}
-				refresh_reactions(nil)
+				refresh_reactions(target, nil)
 				continue
 			}
 		}
@@ -634,7 +643,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			}
 			purple_log_history_message(handler.account, target, isGroup, "", "", false, time.Time{}, "", "")
 			history_clear_mutex.Unlock()
-			refresh_reactions(entries)
+			refresh_reactions(target, entries)
 			continue
 		}
 		// shown as the chat was when asked, before a clearing passed on since

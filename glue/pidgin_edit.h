@@ -27,6 +27,8 @@ struct gowhatsapp_message;
 void gowhatsapp_pidgin_history_logged(struct gowhatsapp_message *gwamsg);
 // Whether conversations are filled from their logs, and scrolled back into the phone's history
 gboolean gowhatsapp_pidgin_history_available(void);
+// Forgets the answers of the phone an account was getting, as its connection closes
+void gowhatsapp_pidgin_history_forget(PurpleAccount *account);
 // The conversation emptied, filled anew from its logs after the notice that it was cleared
 void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv);
 
