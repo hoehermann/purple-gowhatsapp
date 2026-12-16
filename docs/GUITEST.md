@@ -169,8 +169,8 @@ React to a message (as in R2), have the other account react to it too, and resta
   `.imported`: log `Read the reactions to <n> messages from ...`.
 * A reaction coming after the restart joins those before: the line shows them all, counts
   included, and ours stays bold, not taken for a new one.
-* With the history of the logs (H1), the message written from them has its line of reactions
-  under it as it opens.
+* (With the branch "history", which fills a conversation from its logs, its H1: the message
+  written from them has its line of reactions under it as it opens. Not on this branch alone.)
 
 Since: reactions were kept only while connected; after a restart a message's line had only those
 come since.
@@ -197,6 +197,12 @@ Send the test group a message from Pidgin, right-click it, and pick "Delete Mess
 * A message of someone else's has no "Delete Message..." in its menu.
 
 ## History
+
+Before these: the conversations logged, as HTML (Preferences, Logging: "HTML", conversations
+logged), as only those logs are read back; the account's "Number of messages to cache" above zero
+(say 100), so that a message shown can be reacted to, edited and deleted; and the test group with
+well over 100 lines logged (send or receive them, or keep its logs from earlier tests), so that H2
+and H3 reach past one page and past the window.
 
 ### H1. A conversation opened
 

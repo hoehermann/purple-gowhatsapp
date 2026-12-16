@@ -97,6 +97,7 @@ static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
     gowhatsapp_pidgin_edit_init(plugin);
+    gowhatsapp_deletions_init(plugin);
     return TRUE;
 }
 
@@ -105,6 +106,7 @@ libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
     gowhatsapp_pidgin_edit_uninit();
+    gowhatsapp_deletions_uninit();
     return TRUE;
 }
 

@@ -151,7 +151,7 @@ gowhatsapp_add_account_options(GList *account_options)
     }
 
     option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
-        "Keep messages deleted for everyone, struck out (else removed)",
+        "Keep messages deleted for everyone, struck out (else removed; a chat's menu may say otherwise)",
         GOWHATSAPP_KEEP_DELETED_MESSAGES_OPTION,
         TRUE
         );

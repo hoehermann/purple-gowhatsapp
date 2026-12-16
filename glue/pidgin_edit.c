@@ -4,6 +4,8 @@
 
 #ifdef GOWHATSAPP_PIDGIN_UI
 #include <gmodule.h>
+#include <glib/gstdio.h>
+#include <unistd.h>
 // Pidgin 2 is built on GTK 2, whose headers use what GLib has deprecated since
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 #include <gtkconv.h>
@@ -30,6 +32,7 @@ static gboolean (*p_gtk_text_iter_forward_search)(const GtkTextIter *iter, const
 static const gchar *(*p_gtk_text_mark_get_name)(GtkTextMark *mark);
 static void (*p_gtk_text_view_window_to_buffer_coords)(GtkTextView *text_view, GtkTextWindowType win, gint window_x, gint window_y, gint *buffer_x, gint *buffer_y);
 static void (*p_gtk_text_view_get_iter_at_location)(GtkTextView *text_view, GtkTextIter *iter, gint x, gint y);
+static void (*p_gtk_text_view_get_iter_at_position)(GtkTextView *text_view, GtkTextIter *iter, gint *trailing, gint x, gint y);
 static void (*p_gtk_widget_get_pointer)(GtkWidget *widget, gint *x, gint *y);
 static void (*p_gtk_widget_modify_base)(GtkWidget *widget, GtkStateType state, const GdkColor *color);
 static void (*p_gtk_widget_grab_focus)(GtkWidget *widget);
@@ -167,7 +170,11 @@ static gboolean displaying_message(PurpleAccount *account, const char *who, char
         gowhatsapp_store_logged_conv(conv, writing_id, FALSE);
     }
     if (writing_log_only || history_hides(conv, flags)) {
-        // in the log by now
+        // in the log by now; an echo hidden so is done with, as one shown is (see mark_displayed)
+        if (echo_pending) {
+            echo_pending = FALSE;
+            gowhatsapp_pidgin_writing_message(NULL);
+        }
         return TRUE;
     }
     // which message it is, for the log only
@@ -704,8 +711,10 @@ static char *find_message_at(GtkTextBuffer *buffer, const GtkTextIter *where) {
         GSList *marks = p_gtk_text_iter_get_marks(&iter);
         for (GSList *mark = marks; mark != NULL; mark = mark->next) {
             const char *name = p_gtk_text_mark_get_name(mark->data);
-            if (name != NULL && g_str_has_prefix(name, MARK_START)) {
-                const char *id = name + strlen(MARK_START);
+            // its first part's start too: a picture's, before its caption, where MARK_START is
+            gboolean first = name != NULL && g_str_has_prefix(name, MARK_FIRST);
+            if (name != NULL && (first || g_str_has_prefix(name, MARK_START))) {
+                const char *id = name + strlen(first ? MARK_FIRST : MARK_START);
                 GtkTextMark *end_mark = get_mark(buffer, MARK_END, id);
                 GtkTextIter end;
                 if (end_mark != NULL) {
@@ -968,7 +977,11 @@ static void place_reactions(PurpleConversation *conv, GtkIMHtml *imhtml, const c
             p_gtk_text_buffer_get_iter_at_mark(buffer, &end, after);
             gint start = p_gtk_text_iter_get_offset(&end);
             char *escaped = g_markup_escape_text(emoji, -1);
-            char *html = g_strdup_printf("<font size=\"2\">%s%s%s%s%s</font>", ours ? "<b>" : "", escaped, purple_strequal(count, "1") ? "" : " ", purple_strequal(count, "1") ? "" : count, ours ? "</b>" : "");
+            // a number, as reactions_text writes it
+            int how_many = atoi(count);
+            char *counted = how_many > 1 ? g_strdup_printf(" %d", how_many) : g_strdup("");
+            char *html = g_strdup_printf("<font size=\"2\">%s%s%s%s</font>", ours ? "<b>" : "", escaped, counted, ours ? "</b>" : "");
+            g_free(counted);
             p_gtk_imhtml_insert_html_at_iter(imhtml, html, GTK_IMHTML_NO_SCROLL, &end);
             p_gtk_text_buffer_get_iter_at_mark(buffer, &end, after);
             g_free(html);
@@ -1039,7 +1052,10 @@ static gboolean populating_popup(GSignalInvocationHint *hint, guint count, const
     GtkTextIter where;
     p_gtk_widget_get_pointer(view, &x, &y);
     p_gtk_text_view_window_to_buffer_coords((GtkTextView *)(view), GTK_TEXT_WINDOW_WIDGET, x, y, &buffer_x, &buffer_y);
-    p_gtk_text_view_get_iter_at_location((GtkTextView *)(view), &where, buffer_x, buffer_y);
+    // the character under the pointer, or the last of its line, if past it: not the place after,
+    // which for the last of a message is past its end
+    gint trailing;
+    p_gtk_text_view_get_iter_at_position((GtkTextView *)(view), &where, &trailing, buffer_x, buffer_y);
     char *id = find_message_at(((GtkIMHtml *)view)->text_buffer, &where);
     char *text = id != NULL ? gowhatsapp_go_editable_text(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
     char *own = id != NULL ? gowhatsapp_go_own_reaction(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
@@ -1421,12 +1437,16 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
     if (id != NULL && header_end != NULL && get_mark(buffer, MARK_START, id) == NULL) {
         marked = TRUE;
         set_mark(buffer, MARK_START, id, &where);
-        char *header = g_strndup(html, header_end + strlen(LOG_HEADER_END) - html);
+        // the body after the sender's name, or after a header of the message's own (a reply's quote),
+        // which ends with the marker for it, as displaying_message takes it
+        char *body = header_end + strlen(LOG_HEADER_END);
+        char *marker = strstr(body, BODY_MARKER);
+        char *header = g_strndup(html, (marker != NULL ? marker : body) - html);
         insert_at(imhtml, at, header);
         g_free(header);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_BODY, id, &where);
-        insert_at(imhtml, at, header_end + strlen(LOG_HEADER_END));
+        insert_at(imhtml, at, marker != NULL ? marker + strlen(BODY_MARKER) : body);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_END, id, &where);
     } else {
@@ -1481,7 +1501,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
     for (guint i = 0; i < ids->len; i++) {
         int deleted = gowhatsapp_go_message_deleted(account, g_ptr_array_index(ids, i));
         if (deleted != 0) {
-            gboolean keep = deleted == 1 && purple_account_get_bool(account, GOWHATSAPP_KEEP_DELETED_MESSAGES_OPTION, TRUE);
+            gboolean keep = deleted == 1 && gowhatsapp_keeps_deleted(account, chat_of(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT);
             gowhatsapp_pidgin_delete_message(conv, g_ptr_array_index(ids, i), keep);
             if (!keep) {
                 // gone, with nothing to put reactions under
@@ -1547,8 +1567,13 @@ static void take_out(GtkIMHtml *imhtml, history_state *state, GtkTextIter *from,
     gboolean to_end = p_gtk_text_iter_compare(to, &end) >= 0;
     while (p_gtk_text_iter_compare(&iter, to) < 0 || (to_end && p_gtk_text_iter_compare(&iter, to) == 0)) {
         GSList *marks = p_gtk_text_iter_get_marks(&iter);
+        gboolean at_cut = p_gtk_text_iter_compare(&iter, from) == 0 && p_gtk_text_iter_get_offset(from) > 0;
         for (GSList *m = marks; m != NULL; m = m->next) {
             const char *name = p_gtk_text_mark_get_name(m->data);
+            // where the cut starts, the end of the message kept before it, and its reactions', are its own
+            if (at_cut && name != NULL && (g_str_has_prefix(name, MARK_END) || g_str_has_prefix(name, MARK_REACTIONS))) {
+                continue;
+            }
             if (line_mark_of(m->data) != NULL || m->data == state->live_mark || (name != NULL && g_str_has_prefix(name, "gowhatsapp-") && !g_str_has_prefix(name, EDIT_NOTICE))) {
                 g_ptr_array_add(gone, m->data);
             }
@@ -1579,6 +1604,12 @@ static void take_out(GtkIMHtml *imhtml, history_state *state, GtkTextIter *from,
 static gint window_lines(void) {
     gint lines = purple_prefs_exists(SCROLLBACK_PREF) ? purple_prefs_get_int(SCROLLBACK_PREF) : 0;
     return lines > 0 ? MAX(lines / 2, 2 * HISTORY_LINES) : 0;
+}
+
+// the window kept to, where what is taken out can be read back from the logs: none if not
+static gint trim_window(PurpleConversation *conv) {
+    gboolean replayable = purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html");
+    return replayable ? window_lines() : 0;
 }
 
 /*
@@ -1705,6 +1736,7 @@ static history_state *history_of(PurpleConversation *conv, GtkIMHtml **imhtml) {
  * Scrolled to the top, the conversation gets the next older lines of its logs above, the view
  * kept where it was; the newest go, beyond its window
  */
+static gboolean load_later(gpointer data);
 static gboolean load_earlier(gpointer data);
 
 /*
@@ -1892,7 +1924,10 @@ static gboolean load_earlier(gpointer data) {
     state->idle = 0;
     GtkAdjustment *adjustment = ((GtkTextView *)imhtml)->vadjustment;
     if (adjustment != NULL && adjustment->value > adjustment->lower) {
-        // scrolled away from the top meanwhile
+        // scrolled away from the top meanwhile: to the end, stopping short, the later lines asked for instead
+        if (state->stops_short && adjustment->value + adjustment->page_size >= adjustment->upper) {
+            state->idle = g_idle_add(load_later, conv);
+        }
         return FALSE;
     }
     line_mark *first = first_line(state);
@@ -1917,7 +1952,7 @@ static gboolean load_earlier(gpointer data) {
             }
         }
         g_slist_free(at_top);
-        trim_end(imhtml, state, window_lines());
+        trim_end(imhtml, state, trim_window(conv));
         p_gtk_text_view_scroll_to_mark((GtkTextView *)imhtml, kept, 0, TRUE, 0, 0);
         p_gtk_text_buffer_delete_mark(buffer, at);
         p_gtk_text_buffer_delete_mark(buffer, kept);
@@ -1952,7 +1987,7 @@ static void write_later(GtkIMHtml *imhtml, history_state *state, PurpleConversat
         p_gtk_text_buffer_get_end_iter(buffer, &end);
         state->live_mark = p_gtk_text_buffer_create_mark(buffer, NULL, &end, TRUE);
     }
-    trim_start(imhtml, state, window_lines(), FALSE);
+    trim_start(imhtml, state, trim_window(conv), FALSE);
     if (keep_view) {
         p_gtk_text_view_scroll_to_mark((GtkTextView *)imhtml, seen, 0, TRUE, 0, 1.0);
     } else {
@@ -1985,14 +2020,23 @@ static gboolean load_later(gpointer data) {
  */
 static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversation *conv);
 
+// whether the newest log can be read back, the one a message just written is in
+static gboolean newest_log_readable(PurpleConversation *conv) {
+    // whether it can be opened, not read through: this is asked of each message while behind
+    GPtrArray *paths = list_logs(conv);
+    gboolean readable = paths->len > 0 && g_access(g_ptr_array_index(paths, paths->len - 1), R_OK) == 0;
+    g_ptr_array_free(paths, TRUE);
+    return readable;
+}
+
 static gboolean history_hides(PurpleConversation *conv, PurpleMessageFlags flags) {
     GtkIMHtml *imhtml;
     history_state *state = history_of(conv, &imhtml);
     if (state == NULL || !state->stops_short) {
         return FALSE;
     }
-    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
-        // not to be read back: shown as it comes
+    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html") || !newest_log_readable(conv)) {
+        // not to be read back (the newest log not to be read, say): shown as it comes, the view kept
         return FALSE;
     }
     // one sent from the phone leaves the tab where it is
@@ -2021,7 +2065,7 @@ static void history_shown(PurpleConversation *conv) {
     GtkIMHtml *imhtml;
     history_state *state = history_of(conv, &imhtml);
     if (state != NULL && !state->stops_short) {
-        trim_start(imhtml, state, window_lines(), TRUE);
+        trim_start(imhtml, state, trim_window(conv), TRUE);
     }
 }
 
@@ -2204,6 +2248,7 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_text_mark_get_name) &&
         LOOK_UP(self, gtk_text_view_window_to_buffer_coords) &&
         LOOK_UP(self, gtk_text_view_get_iter_at_location) &&
+        LOOK_UP(self, gtk_text_view_get_iter_at_position) &&
         LOOK_UP(self, gtk_widget_get_pointer) &&
         LOOK_UP(self, gtk_widget_modify_base) &&
         LOOK_UP(self, gtk_widget_grab_focus) &&

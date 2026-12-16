@@ -54,14 +54,17 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
 	if cached_message == nil {
 		return fail("no message of ours found in the cache.")
 	}
-	_, err := handler.client.SendMessage(context.TODO(), recipient, handler.client.BuildRevoke(recipient, types.EmptyJID, cached_message.ID))
+	// taken from the cache before the send, which another deletion coming meanwhile may rearrange
+	id := cached_message.ID
+	described := handler.describe_cached_message(id)
+	_, err := handler.client.SendMessage(context.TODO(), recipient, handler.client.BuildRevoke(recipient, types.EmptyJID, id))
 	if err != nil {
 		return fail(err.Error())
 	}
 	// this device gets no echo of what it sends: told as a deletion received is
-	purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, time.Now(), escape_text("deleted "+handler.describe_cached_message(cached_message.ID)+"."), nil)
-	purple_show_deletion(handler.account, recipient.ToNonAD().String(), isGroup, cached_message.ID)
-	handler.forget_cached_message(cached_message.ID)
+	purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, time.Now(), escape_text("deleted "+described+"."), nil)
+	purple_show_deletion(handler.account, recipient.ToNonAD().String(), isGroup, id)
+	handler.forget_cached_message(id)
 	return true
 }
 

@@ -41,6 +41,10 @@ void gowhatsapp_display_text_message(PurpleAccount *account, const gchar * sende
 void gowhatsapp_show_edit(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_show_reactions(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_show_deletion(gowhatsapp_message_t *gwamsg);
+// whether messages deleted for everyone are struck out in the chat (else taken out); see edit.c
+gboolean gowhatsapp_keeps_deleted(PurpleAccount *account, const char *chat, gboolean isGroup);
+void gowhatsapp_deletions_init(PurplePlugin *plugin);
+void gowhatsapp_deletions_uninit(void);
 
 // message_filtering
 gboolean gowhatsapp_append_message_id_if_not_exists(PurpleAccount *account, char *message_id);
