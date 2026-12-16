@@ -86,8 +86,37 @@ gboolean gowhatsapp_keeps_deleted(PurpleAccount *account, const char *chat, gboo
     return purple_account_get_bool(account, GOWHATSAPP_KEEP_DELETED_MESSAGES_OPTION, TRUE);
 }
 
+/*
+ * The node a chat's choice is kept on, for a node of it in the buddy list: the one found by its
+ * name, as it is when read, should a contact be in several groups; NULL if not of this plug-in
+ */
+static PurpleBlistNode *choice_node(PurpleBlistNode *node, PurpleAccount **account, const char **chat, gboolean *isGroup) {
+    *account = NULL;
+    *chat = NULL;
+    *isGroup = FALSE;
+    if (PURPLE_BLIST_NODE_IS_BUDDY(node)) {
+        *account = purple_buddy_get_account((PurpleBuddy *)node);
+        *chat = purple_buddy_get_name((PurpleBuddy *)node);
+    } else if (PURPLE_BLIST_NODE_IS_CHAT(node)) {
+        *account = purple_chat_get_account((PurpleChat *)node);
+        *chat = g_hash_table_lookup(purple_chat_get_components((PurpleChat *)node), "name");
+        *isGroup = TRUE;
+    }
+    if (*account == NULL || *chat == NULL || !purple_strequal(purple_account_get_protocol_id(*account), GOWHATSAPP_PRPL_ID)) {
+        return NULL;
+    }
+    PurpleBlistNode *found = chat_node(*account, *chat, *isGroup);
+    return found != NULL ? found : node;
+}
+
 static void deleted_picked(PurpleBlistNode *node, gpointer data) {
-    purple_blist_node_set_int(node, GOWHATSAPP_KEEP_DELETED_NODE_KEY, GPOINTER_TO_INT(data));
+    PurpleAccount *account;
+    const char *chat;
+    gboolean isGroup;
+    PurpleBlistNode *chosen = choice_node(node, &account, &chat, &isGroup);
+    if (chosen != NULL) {
+        purple_blist_node_set_int(chosen, GOWHATSAPP_KEEP_DELETED_NODE_KEY, GPOINTER_TO_INT(data));
+    }
 }
 
 /*
@@ -95,18 +124,11 @@ static void deleted_picked(PurpleBlistNode *node, gpointer data) {
  * everyone struck out or taken out, otherwise than the account has it, or as the account has it again.
  */
 static void deleted_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
-    PurpleAccount *account = NULL;
-    const char *chat = NULL;
-    gboolean isGroup = FALSE;
-    if (PURPLE_BLIST_NODE_IS_BUDDY(node)) {
-        account = purple_buddy_get_account((PurpleBuddy *)node);
-        chat = purple_buddy_get_name((PurpleBuddy *)node);
-    } else if (PURPLE_BLIST_NODE_IS_CHAT(node)) {
-        account = purple_chat_get_account((PurpleChat *)node);
-        chat = g_hash_table_lookup(purple_chat_get_components((PurpleChat *)node), "name");
-        isGroup = TRUE;
-    }
-    if (account == NULL || chat == NULL || !purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID)) {
+    PurpleAccount *account;
+    const char *chat;
+    gboolean isGroup;
+    PurpleBlistNode *chosen = choice_node(node, &account, &chat, &isGroup);
+    if (chosen == NULL) {
         return;
     }
     if (gowhatsapp_keeps_deleted(account, chat, isGroup)) {
@@ -114,7 +136,7 @@ static void deleted_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
     } else {
         *menu = g_list_append(*menu, purple_menu_action_new("Strike Out Messages Deleted for Everyone", PURPLE_CALLBACK(deleted_picked), GINT_TO_POINTER(DELETED_KEPT), NULL));
     }
-    if (node_keeps_deleted(node) != DELETED_AS_ACCOUNT) {
+    if (node_keeps_deleted(chosen) != DELETED_AS_ACCOUNT) {
         *menu = g_list_append(*menu, purple_menu_action_new("Messages Deleted for Everyone as for the Account", PURPLE_CALLBACK(deleted_picked), GINT_TO_POINTER(DELETED_AS_ACCOUNT), NULL));
     }
 }
