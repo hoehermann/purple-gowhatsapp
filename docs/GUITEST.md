@@ -196,6 +196,20 @@ Send the test group a message from Pidgin, right-click it, and pick "Delete Mess
   notice says we deleted it. Log: `Deleting message <id>`.
 * A message of someone else's has no "Delete Message..." in its menu.
 
+### D3. Deleted messages as chosen for a chat
+
+Right-click the test group in the buddy list (or its conversation's tab, or Conversation > More).
+
+* With the account keeping deleted messages, the menu offers "Take Out Messages Deleted for
+  Everyone"; picked, a message then deleted for everyone in that group (as in D2) is taken out,
+  while another chat's are still struck out. The menu now offers "Strike Out Messages Deleted
+  for Everyone" and "Messages Deleted for Everyone as for the Account".
+* "Messages Deleted for Everyone as for the Account" brings the account's setting back, and the
+  item goes from the menu.
+* With the message store, a conversation filled again from the logs (closed and opened) shows its
+  deleted messages as the chat has it.
+
+Since: the choice for a chat.
 ## History
 
 Before these: the conversations logged, as HTML (Preferences, Logging: "HTML", conversations
