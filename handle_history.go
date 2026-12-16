@@ -113,6 +113,17 @@ func (handler *Handler) history_request_failed(chat types.JID, isGroup bool) {
 var history_clear_mutex sync.Mutex
 var history_clears = map[string]int{}
 
+// the request pending again, for its answer to be logged; unless the chat was cleared since
+func history_keep_pending(key string, past history_past_logs, clears int) bool {
+	history_clear_mutex.Lock()
+	defer history_clear_mutex.Unlock()
+	if history_clears[key] != clears {
+		return false
+	}
+	history_to_log.Store(key, past)
+	return true
+}
+
 func history_clear_count(key string) int {
 	history_clear_mutex.Lock()
 	defer history_clear_mutex.Unlock()
@@ -462,7 +473,10 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				 * reaches no further back than asked before is dropped, the walk awaiting the
 				 * rest (unanswered, Pidgin asks again, see ask_phone). */
 				handler.log.Infof("History for %s: an answer reaching no further back than %s, dropped.", chat, past.anchor)
-				history_to_log.Store(account_chat(handler.account, chat), past)
+				if !history_keep_pending(account_chat(handler.account, chat), past, clears) {
+					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
+					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				}
 				refresh_reactions(nil)
 				continue
 			}
@@ -470,9 +484,13 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				// nothing past the logs yet: asked again, before the oldest of this answer
 				past.rounds++
 				past.anchor = oldest.Timestamp
-				history_to_log.Store(account_chat(handler.account, chat), past)
-				// as many as the phone gives at once, to get past the logs in fewer rounds
-				handler.request_history_before(oldest, max(past.count, history_round_count))
+				if history_keep_pending(account_chat(handler.account, chat), past, clears) {
+					// as many as the phone gives at once, to get past the logs in fewer rounds
+					handler.request_history_before(oldest, max(past.count, history_round_count))
+				} else {
+					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
+					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				}
 				refresh_reactions(nil)
 				continue
 			}
