@@ -74,6 +74,8 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
  */
 func (handler *Handler) forget_cached_message(id string) {
 	handler.store_deleted(id)
+	handler.cacheMutex.Lock()
+	defer handler.cacheMutex.Unlock()
 	for i := range handler.cachedMessages {
 		if handler.cachedMessages[i].ID == id {
 			handler.cachedMessages = append(handler.cachedMessages[:i], handler.cachedMessages[i+1:]...)

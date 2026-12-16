@@ -265,7 +265,8 @@ group's conversation back past the oldest line of its logs, and turn the wheel u
 * Asked again past that log, the phone is asked for what came before it; with nothing more, the
   debug log says `has nothing more`, and it is not asked again in that conversation.
 * Elsewhere than in Pidgin (Finch, Bitlbee), the phone is asked when a conversation opens, as
-  before.
+  before: one opened by hand at least 15 seconds after the account came online (before then,
+  conversations appear by themselves, and none asks).
 
 ### H3. Kept to a window
 

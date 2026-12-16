@@ -112,7 +112,8 @@ connect_anew(gpointer data) {
 
 static void
 link_anew(PurpleAccount *account, int action) {
-    if (g_list_find(purple_accounts_get_all(), account) == NULL || !purple_account_is_connected(account)) {
+    // connected, or connecting still, its contacts being fetched as the prompt shows
+    if (g_list_find(purple_accounts_get_all(), account) == NULL || purple_account_is_disconnected(account)) {
         return;
     }
     // logged out, the device is unlinked; connecting again shows a new QR code

@@ -1754,6 +1754,36 @@ static gboolean load_earlier(gpointer data);
  */
 #define LOG_OURS_COLOR "#16569E" // as libpurple's HTML logger writes what was sent
 
+/*
+ * The time of day a logged line's time gives, as libpurple writes it by the locale (%X): the
+ * last H:MM:SS in it, a date before it or not, and in a 12-hour locale AM or PM after it
+ */
+static gboolean logged_clock(const char *start, const char *end, int *h, int *m, int *s) {
+    gboolean found = FALSE;
+    for (const char *p = start; p < end; p++) {
+        int hh, mm, ss, n = 0;
+        if (!g_ascii_isdigit(*p) || (p > start && g_ascii_isdigit(p[-1]))) {
+            continue;
+        }
+        if (sscanf(p, "%2d:%2d:%2d%n", &hh, &mm, &ss, &n) == 3 && p + n <= end) {
+            const char *after = p + n;
+            while (after < end && g_ascii_isspace(*after)) {
+                after++;
+            }
+            if (after < end && g_ascii_tolower(*after) == 'p' && hh < 12) {
+                hh += 12;
+            } else if (after < end && g_ascii_tolower(*after) == 'a' && hh == 12) {
+                hh = 0;
+            }
+            *h = hh;
+            *m = mm;
+            *s = ss;
+            found = TRUE;
+        }
+    }
+    return found;
+}
+
 // when a logged line was written: its log's date and zone, from the log's name, and its own time
 static time_t logged_time(const char *path, const char *line) {
     char *base = g_path_get_basename(path);
@@ -1765,9 +1795,8 @@ static time_t logged_time(const char *path, const char *line) {
         const char *time_start = strstr(line, LOG_TIME_START);
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         int h = hour, m = minute, s = second;
-        if (time_end != NULL && time_end - time_start - strlen(LOG_TIME_START) >= 8) {
-            // the line's time is its last eight characters, a date before it or not
-            sscanf(time_end - 8, "%2d:%2d:%2d", &h, &m, &s);
+        if (time_end != NULL) {
+            logged_clock(time_start + strlen(LOG_TIME_START), time_end, &h, &m, &s);
         }
         GDateTime *at = g_date_time_new(zone, year, month, day, h, m, s);
         if (at != NULL) {
@@ -1844,6 +1873,10 @@ static void ask_phone(PurpleConversation *conv, history_state *state) {
     if (count <= 0 || (state->asked_phone && !unanswered) || !purple_account_is_connected(account)) {
         return;
     }
+    if (!purple_conversation_is_logging(conv)) {
+        // the answer goes into the logs, which this conversation is not to have
+        return;
+    }
     if (logs_cleared(conv)) {
         // what the phone was told to forget is not asked of it
         state->asked_phone = TRUE;
@@ -1862,6 +1895,21 @@ static void ask_phone(PurpleConversation *conv, history_state *state) {
 
 static GHashTable *phone_logs = NULL; // the log an answer of the phone is being written to, by account and chat
 
+// whether the chat is logged: as its conversation has it, else as libpurple logs those of its kind
+static gboolean phone_log_wanted(gowhatsapp_message_t *gwamsg) {
+    PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
+    if (conv != NULL) {
+        return purple_conversation_is_logging(conv);
+    }
+    return purple_prefs_get_bool(gwamsg->isGroup ? "/purple/logging/log_chats" : "/purple/logging/log_ims");
+}
+
+// the file a log is written to, NULL if none could be opened
+static const char *phone_log_path(PurpleLog *log) {
+    PurpleLogCommonLoggerData *data = log != NULL ? log->logger_data : NULL;
+    return data != NULL && data->file != NULL ? data->path : NULL;
+}
+
 /*
  * A message of the phone's answer, written to a log of its own; with no ID, the answer's end:
  * the log is closed, and the conversation, scrolled back to its top, goes on into it.
@@ -1873,6 +1921,11 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
     PurpleLogType type = gwamsg->isGroup ? PURPLE_LOG_CHAT : PURPLE_LOG_IM;
     char *key = g_strdup_printf("%s\t%s", purple_account_get_username(gwamsg->account), gwamsg->remoteJid);
     if (gwamsg->messageId != NULL && gwamsg->messageId[0] != '\0') {
+        if (!phone_log_wanted(gwamsg)) {
+            // logging turned off since the phone was asked: its answer is not kept
+            g_free(key);
+            return;
+        }
         PurpleLog *log = g_hash_table_lookup(phone_logs, key);
         if (log == NULL) {
             log = purple_log_new(type, gwamsg->remoteJid, gwamsg->account, NULL, gwamsg->timestamp, NULL);
@@ -1901,20 +1954,33 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
         g_free(key);
         return;
     }
-    gboolean any = g_hash_table_remove(phone_logs, key); // closes the log
+    // written to a file, or not (it could not be opened): its path, as the log closes
+    char *path = g_strdup(phone_log_path(g_hash_table_lookup(phone_logs, key)));
+    g_hash_table_remove(phone_logs, key); // closes the log
     g_free(key);
+    // the end of an answer not had: the phone could not be asked
+    gboolean failed = gwamsg->text != NULL && gwamsg->text[0] != '\0';
     PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
     GtkIMHtml *imhtml = NULL;
     history_state *state = conv != NULL ? history_of(conv, &imhtml) : NULL;
-    purple_debug_info(GOWHATSAPP_NAME, "The phone's answer for %s %s.\n", gwamsg->remoteJid, any ? "is logged" : "has nothing more");
+    purple_debug_info(GOWHATSAPP_NAME, "The phone's answer for %s %s.\n", gwamsg->remoteJid, failed ? "was not had" : path != NULL ? "is logged" : "has nothing more");
     if (state != NULL) {
         state->awaiting_phone = 0;
     }
-    if (state != NULL && any) {
+    if (state != NULL && failed) {
+        // asked again when scrolled to the top again
+        state->asked_phone = FALSE;
+    }
+    if (state != NULL && path != NULL) {
         // asked again when scrolled past this answer too
         state->asked_phone = FALSE;
+        if (first_line(state) == NULL && (state->live_mark != NULL ? state->live.path : state->end.path) == NULL) {
+            // a conversation with no logs read back starts before all logs: now after this one, older than what it shows
+            set_place(state->live_mark != NULL ? &state->live : &state->end, path, G_MAXINT);
+        }
         load_earlier(conv);
     }
+    g_free(path);
 }
 
 gboolean gowhatsapp_pidgin_history_available(void) {
