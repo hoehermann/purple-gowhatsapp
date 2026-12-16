@@ -63,7 +63,8 @@ func gowhatsapp_go_request_history_before(account *PurpleAccount, chat *C.char, 
 	if logs_start > 0 {
 		past.logs_start = time.Unix(int64(logs_start), 0)
 	}
-	history_to_log.Store(account_chat(account, jid), past)
+	// kept under the phone number, as the answer is looked for (and under the other, see handle_history_sync)
+	history_to_log.Store(account_chat(account, handler.lidToPn(jid, "history request")), past)
 	anchor := C.GoString(id)
 	if anchor == "" {
 		// the logs have no message with an ID: before the newest the cache knows, or now
@@ -90,7 +91,7 @@ func (handler *Handler) request_history_before(info *types.MessageInfo, count in
 	go func() {
 		if _, err := handler.client.SendPeerMessage(context.Background(), request); err != nil {
 			handler.log.Warnf("Unable to request history for %s: %v", info.Chat, err)
-			handler.history_request_failed(handler.lidToPn(info.Chat, "history request"), info.IsGroup)
+			handler.history_request_failed(info.Chat, info.IsGroup)
 		}
 	}()
 }
@@ -99,9 +100,13 @@ func (handler *Handler) request_history_before(info *types.MessageInfo, count in
  * The phone could not be asked for what came before the logs: the conversation waiting for the
  * answer's end is told so, and may ask again (an end with no text is an answer with no more).
  */
-func (handler *Handler) history_request_failed(chat types.JID, isGroup bool) {
-	if _, pending := history_to_log.LoadAndDelete(account_chat(handler.account, chat)); pending {
-		purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "failed", "")
+func (handler *Handler) history_request_failed(given types.JID, isGroup bool) {
+	chat := handler.lidToPn(given, "history request")
+	for _, key := range history_keys(handler.account, given, chat) {
+		if _, pending := history_to_log.LoadAndDelete(key); pending {
+			purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "failed", "")
+			return
+		}
 	}
 }
 
@@ -113,15 +118,28 @@ func (handler *Handler) history_request_failed(chat types.JID, isGroup bool) {
 var history_clear_mutex sync.Mutex
 var history_clears = map[string]int{}
 
-// the request pending again, for its answer to be logged; unless the chat was cleared since
-func history_keep_pending(key string, past history_past_logs, clears int) bool {
+// the chats asked about as their conversations opened (elsewhere than in Pidgin), by account and chat, as cleared then
+var history_open_requests sync.Map
+
+type history_pending_kept int
+
+const (
+	history_kept       history_pending_kept = iota
+	history_cleared                         // the chat cleared since the answer was taken
+	history_superseded                      // a request made since, its own answer awaited
+)
+
+// the request pending again, for its answer to be logged; unless the chat was cleared, or asked about anew, since
+func history_keep_pending(key string, past history_past_logs, clears int) history_pending_kept {
 	history_clear_mutex.Lock()
 	defer history_clear_mutex.Unlock()
 	if history_clears[key] != clears {
-		return false
+		return history_cleared
 	}
-	history_to_log.Store(key, past)
-	return true
+	if _, newer := history_to_log.LoadOrStore(key, past); newer {
+		return history_superseded
+	}
+	return history_kept
 }
 
 func history_clear_count(key string) int {
@@ -134,15 +152,25 @@ func history_clear_count(key string) int {
  * A chat cleared or deleted: an answer to a request of before is not logged, as the chat now
  * starts after it; pass_on passes the clearing on.
  */
-func (handler *Handler) history_clearing(chat types.JID, pass_on func()) {
-	key := account_chat(handler.account, chat)
+func (handler *Handler) history_clearing(given types.JID, chat types.JID, pass_on func()) {
 	history_clear_mutex.Lock()
 	defer history_clear_mutex.Unlock()
-	history_clears[key]++
-	if _, pending := history_to_log.Load(key); pending {
-		history_to_log.Store(key, history_past_logs{cleared: true})
+	// under the JID as given, and the phone number, which a request or its answer may each have
+	for _, key := range history_keys(handler.account, given, chat) {
+		history_clears[key]++
+		if _, pending := history_to_log.Load(key); pending {
+			history_to_log.Store(key, history_past_logs{cleared: true})
+		}
 	}
 	pass_on()
+}
+
+func history_keys(account *PurpleAccount, given types.JID, chat types.JID) []string {
+	keys := []string{account_chat(account, chat)}
+	if given.ToNonAD() != chat.ToNonAD() {
+		keys = append(keys, account_chat(account, given))
+	}
+	return keys
 }
 
 func account_chat(account *PurpleAccount, chat types.JID) string {
@@ -230,6 +258,9 @@ func (handler *Handler) request_history(chatJid string, count int) {
 	} else {
 		handler.log.Infof("Requesting history for %s with no anchor message; the cache knows none.", chatJid)
 	}
+	// as cleared when asked: cleared before the answer comes, it is not shown
+	open_key := account_chat(handler.account, handler.lidToPn(chat, "history request"))
+	history_open_requests.Store(open_key, history_clear_count(open_key))
 	request := handler.client.BuildHistorySyncRequest(&info, count)
 	go func() {
 		_, err := handler.client.SendPeerMessage(context.Background(), request)
@@ -256,17 +287,22 @@ type cachedAnchor struct {
 func (handler *Handler) newest_cached_anchor(chat types.JID) *cachedAnchor {
 	handler.cacheMutex.Lock()
 	defer handler.cacheMutex.Unlock()
-	// the cache appends chronologically, so the last match is the newest
-	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		if handler.cachedMessages[i].Chat.ToNonAD() == chat.ToNonAD() {
-			return &cachedAnchor{
-				id:        handler.cachedMessages[i].ID,
-				sender:    handler.cachedMessages[i].Sender,
-				timestamp: handler.cachedMessages[i].Timestamp,
-			}
+	// the newest by when sent: the cache has them as they came, a message delayed after a later one
+	var newest *CachedMessage
+	for i := range handler.cachedMessages {
+		cached := &handler.cachedMessages[i]
+		if cached.Chat.ToNonAD() == chat.ToNonAD() && (newest == nil || cached.Timestamp.After(newest.Timestamp)) {
+			newest = cached
 		}
 	}
-	return nil
+	if newest == nil {
+		return nil
+	}
+	return &cachedAnchor{
+		id:        newest.ID,
+		sender:    newest.Sender,
+		timestamp: newest.Timestamp,
+	}
 }
 
 /* The lines the cache can add beyond the phone's answer: messages of this
@@ -326,6 +362,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			handler.log.Warnf("History sync for unparseable conversation %s: %v", conversation.GetID(), err)
 			continue
 		}
+		given := chat
 		chat = handler.lidToPn(chat, "handling history conversation")
 		isGroup := chat.Server == types.GroupServer
 
@@ -445,9 +482,20 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				}
 			}
 		}
-		// as cleared before the answer is taken: cleared after, it is not logged
-		clears := history_clear_count(account_chat(handler.account, chat))
-		past_value, to_log := history_to_log.LoadAndDelete(account_chat(handler.account, chat))
+		/*
+		 * The request is kept under the phone number, or under the JID the answer gives, if
+		 * its phone number was not known as it was asked; as cleared before the answer is
+		 * taken: cleared after, it is not logged.
+		 */
+		key := account_chat(handler.account, chat)
+		for _, other := range history_keys(handler.account, given, chat) {
+			if _, pending := history_to_log.Load(other); pending {
+				key = other
+				break
+			}
+		}
+		clears := history_clear_count(key)
+		past_value, to_log := history_to_log.LoadAndDelete(key)
 		if to_log {
 			past, _ := past_value.(history_past_logs)
 			if past.cleared {
@@ -473,7 +521,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				 * reaches no further back than asked before is dropped, the walk awaiting the
 				 * rest (unanswered, Pidgin asks again, see ask_phone). */
 				handler.log.Infof("History for %s: an answer reaching no further back than %s, dropped.", chat, past.anchor)
-				if !history_keep_pending(account_chat(handler.account, chat), past, clears) {
+				if history_keep_pending(key, past, clears) == history_cleared {
 					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
 					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
 				}
@@ -484,12 +532,16 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				// nothing past the logs yet: asked again, before the oldest of this answer
 				past.rounds++
 				past.anchor = oldest.Timestamp
-				if history_keep_pending(account_chat(handler.account, chat), past, clears) {
+				switch history_keep_pending(key, past, clears) {
+				case history_kept:
 					// as many as the phone gives at once, to get past the logs in fewer rounds
 					handler.request_history_before(oldest, max(past.count, history_round_count))
-				} else {
+				case history_cleared:
 					handler.log.Infof("History for %s: the chat was cleared as the answer came, not asked on.", chat)
 					purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				case history_superseded:
+					// asked anew meanwhile: that request goes on, and this one with it
+					handler.log.Infof("History for %s: asked anew as the answer came, not asked on.", chat)
 				}
 				refresh_reactions(nil)
 				continue
@@ -514,7 +566,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 
 		if to_log {
 			history_clear_mutex.Lock()
-			if history_clears[account_chat(handler.account, chat)] != clears {
+			if history_clears[key] != clears {
 				history_clear_mutex.Unlock()
 				handler.log.Infof("History for %s: the chat was cleared as the answer came, dropped.", chat)
 				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
@@ -536,6 +588,13 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			refresh_reactions(entries)
 			continue
 		}
+		// shown as the chat was when asked, before a clearing passed on since
+		history_clear_mutex.Lock()
+		if asked_clears, asked := history_open_requests.LoadAndDelete(account_chat(handler.account, chat)); asked && history_clears[account_chat(handler.account, chat)] != asked_clears.(int) {
+			history_clear_mutex.Unlock()
+			handler.log.Infof("History for %s: the chat was cleared since it was asked about, dropped.", chat)
+			continue
+		}
 		for _, entry := range entries {
 			var pushName *string
 			if entry.pushName != "" {
@@ -544,6 +603,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			}
 			purple_display_history_message(handler.account, chat.ToNonAD().String(), isGroup, entry.sender.ToNonAD().String(), pushName, entry.timestamp, escape_text(entry.text), entry.id)
 		}
+		history_clear_mutex.Unlock()
 		// under the messages they are to, written by now (or shown before), in the order of the bridge
 		for id := range reacted {
 			handler.show_reactions(chat, isGroup, id)

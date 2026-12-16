@@ -404,8 +404,8 @@ func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID)
 	purple_chat_action(handler.account, handler.lidToPn(chat, "deleted for me").ToNonAD(), id, C.gowhatsapp_chat_action_delete_for_me)
 }
 
-func (handler *Handler) handle_clear_chat(chat types.JID, deleted bool) {
-	chat = handler.lidToPn(chat, "cleared").ToNonAD()
+func (handler *Handler) handle_clear_chat(given types.JID, deleted bool) {
+	chat := handler.lidToPn(given, "cleared").ToNonAD()
 	handler.store_cleared(chat)
 	// nor found in memory any more
 	handler.cacheMutex.Lock()
@@ -419,7 +419,7 @@ func (handler *Handler) handle_clear_chat(chat types.JID, deleted bool) {
 	if deleted {
 		action = C.gowhatsapp_chat_action_delete
 	}
-	handler.history_clearing(chat, func() { purple_chat_action(handler.account, chat, "", action) })
+	handler.history_clearing(given, chat, func() { purple_chat_action(handler.account, chat, "", action) })
 }
 
 func purple_chat_action(account *PurpleAccount, chat types.JID, id string, action C.int) {
