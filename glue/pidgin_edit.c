@@ -497,7 +497,14 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
 // The chat a conversation is with, as Go knows it
 static const char *chat_of(PurpleConversation *conv) {
     if (purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT) {
-        return purple_conversation_get_data(conv, "name");
+        /*
+         * the group's JID, which a conversation of a group is named by too: only that name is
+         * set yet while its history is being filled, as the conversation is created
+         */
+        const char *name = purple_conversation_get_data(conv, "name");
+        if (name != NULL) {
+            return name;
+        }
     }
     return purple_conversation_get_name(conv);
 }
