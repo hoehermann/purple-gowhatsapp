@@ -13,6 +13,12 @@
 // The comment after a message logged, saying which message it is: <!--gowhatsapp-message ID-->
 #define GOWHATSAPP_LOG_MARKER_START "<!--gowhatsapp-message "
 #define GOWHATSAPP_LOG_MARKER_END "-->"
+// an edit's notice in the log: the new text after this, the edited message's ID in a comment after it
+#define GOWHATSAPP_TEXT_MARKER "<!--gowhatsapp-text-->"
+#define GOWHATSAPP_EDIT_MARKER_START "<!--gowhatsapp-edit "
+
+// An edit's new HTML, its words compared with the earlier HTML's: those added and removed marked in colours
+char *gowhatsapp_mark_changes(const char *previous_html, const char *html, const char *removed_color, const char *added_color);
 
 // Looks Pidgin up, and follows what its conversation window writes once it can
 void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin);

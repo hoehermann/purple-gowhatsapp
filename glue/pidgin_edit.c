@@ -1,5 +1,6 @@
 #include "pidgin_edit.h"
 #include "log_time.h"
+#include "message_versions.h"
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
 
@@ -124,6 +125,22 @@ static void set_mark(GtkTextBuffer *buffer, const char *kind, const char *id, co
     }
 }
 
+// The markers of an edit's new text, which are for the log only (see gowhatsapp_show_edit), taken out
+static void strip_edit_markers(char *html) {
+    char *marker;
+    while ((marker = strstr(html, GOWHATSAPP_TEXT_MARKER)) != NULL) {
+        memmove(marker, marker + strlen(GOWHATSAPP_TEXT_MARKER), strlen(marker + strlen(GOWHATSAPP_TEXT_MARKER)) + 1);
+    }
+    while ((marker = strstr(html, GOWHATSAPP_EDIT_MARKER_START)) != NULL) {
+        char *end = strstr(marker + strlen(GOWHATSAPP_EDIT_MARKER_START), GOWHATSAPP_LOG_MARKER_END);
+        if (end == NULL) {
+            break;
+        }
+        end += strlen(GOWHATSAPP_LOG_MARKER_END);
+        memmove(marker, end, strlen(end) + 1);
+    }
+}
+
 void gowhatsapp_pidgin_writing_message(const char *id) {
     g_free(writing_id);
     writing_id = ui_available ? g_strdup(id) : NULL;
@@ -169,6 +186,7 @@ static gboolean displaying_message(PurpleAccount *account, const char *who, char
     if (marker_end != NULL) {
         memmove(marker, marker_end + strlen(GOWHATSAPP_LOG_MARKER_END), strlen(marker_end + strlen(GOWHATSAPP_LOG_MARKER_END)) + 1);
     }
+    strip_edit_markers(*message);
     GtkIMHtml *imhtml = writing_id != NULL ? get_imhtml(conv) : NULL;
     if (imhtml != NULL) {
         GtkTextIter end;
@@ -390,6 +408,27 @@ static char *plain_text(const char *html) {
     return text;
 }
 
+char *gowhatsapp_mark_changes(const char *previous_html, const char *html, const char *removed_color, const char *added_color) {
+    char *previous = plain_text(previous_html);
+    char *marked = mark_changes(previous, html, removed_color, added_color);
+    g_free(previous);
+    return marked;
+}
+
+#define VERSIONS_LINK_SCHEME "gowhatsapp-versions://"
+
+// gowhatsapp-versions://account/chat/id, each part escaped
+static char *versions_link(PurpleConversation *conv, const char *id) {
+    char *account = g_uri_escape_string(purple_account_get_username(purple_conversation_get_account(conv)), NULL, FALSE);
+    char *chat = g_uri_escape_string(purple_conversation_get_name(conv), NULL, FALSE);
+    char *message = g_uri_escape_string(id, NULL, FALSE);
+    char *link = g_strdup_printf(VERSIONS_LINK_SCHEME "%s/%s/%s", account, chat, message);
+    g_free(message);
+    g_free(chat);
+    g_free(account);
+    return link;
+}
+
 gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, const char *html) {
     GtkIMHtml *imhtml = get_imhtml(conv);
     GtkTextBuffer *buffer = imhtml != NULL ? imhtml->text_buffer : NULL;
@@ -412,7 +451,10 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
     char *removed_color = tint_background((GtkWidget *)(imhtml), 0xFFFF, 0, 0);
     char *added_color = tint_background((GtkWidget *)(imhtml), 0, 0xC0C0, 0);
     char *marked = mark_changes(previous, html, removed_color, added_color);
-    char *written = g_strdup_printf("%s <font size=\"2\"><i>(edited)</i></font>", marked);
+    // which opens the message's versions, as the log has them
+    char *link = versions_link(conv, id);
+    char *written = g_strdup_printf("%s <font size=\"2\"><i><a href=\"%s\">(edited)</a></i></font>", marked, link);
+    g_free(link);
     g_object_set_data_full(G_OBJECT(buffer), key, g_strdup(html), g_free);
     p_gtk_imhtml_delete(imhtml, &body, &end);
     // right gravity: after what is written
@@ -1380,6 +1422,7 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         id = g_strndup(marker + strlen(GOWHATSAPP_LOG_MARKER_START), marker_end - marker - strlen(GOWHATSAPP_LOG_MARKER_START));
         memmove(marker, marker_end + strlen(GOWHATSAPP_LOG_MARKER_END), strlen(marker_end + strlen(GOWHATSAPP_LOG_MARKER_END)) + 1);
     }
+    strip_edit_markers(html);
     if (before != NULL) {
         insert_at(imhtml, at, before);
     }
@@ -2442,8 +2485,171 @@ static void close_info_windows(void) {
  * they show, which it gives up (purple_imgstore_uninit) before it unloads plug-ins; closed only
  * then, each picture's release crashed Pidgin.
  */
+/*
+ * The versions of an edited message, from the log: opened by its "(edited)", in a window of their
+ * own. The plug-in says which lines are of the message (find_version); message_versions.c the rest.
+ */
+static gboolean (*p_gtk_imhtml_class_register_protocol)(const char *name, gboolean (*activate)(GtkIMHtml *imhtml, GtkIMHtmlLink *link), gboolean (*context_menu)(GtkIMHtml *imhtml, GtkIMHtmlLink *link, GtkWidget *menu));
+static const char *(*p_gtk_imhtml_link_get_url)(GtkIMHtmlLink *link);
+static gboolean versions_links = FALSE;
+static GList *versions_windows = NULL;
+
+typedef struct {
+    char *message_marker; // <!--gowhatsapp-message ID-->
+    char *edit_marker;    // <!--gowhatsapp-edit ID-->
+} versions_of;
+
+static VersionPart find_version(const LoggedLine *line, gpointer data) {
+    versions_of *of = data;
+    VersionPart part = {VERSION_PART_NONE, 0, G_MAXSIZE};
+    const char *edit = strstr(line->html, of->edit_marker);
+    if (edit != NULL) {
+        // "<!--gowhatsapp-text-->new text<!--gowhatsapp-edit ID-->"
+        const char *text = NULL;
+        for (const char *t = strstr(line->html, GOWHATSAPP_TEXT_MARKER); t != NULL && t < edit; t = strstr(t + 1, GOWHATSAPP_TEXT_MARKER)) {
+            text = t;
+        }
+        if (text != NULL) {
+            const char *start = text + strlen(GOWHATSAPP_TEXT_MARKER);
+            part.kind = start == edit ? VERSION_PART_EDIT_FOLLOWS : VERSION_PART_EDIT;
+            part.start = start - line->html;
+            part.end = edit - line->html;
+        }
+        return part;
+    }
+    const char *message = strstr(line->html, of->message_marker);
+    if (message != NULL) {
+        // the message's own text: after its header, as logged
+        const char *body = strstr(line->html, LOG_HEADER_END);
+        body = body != NULL && body < message ? body + strlen(LOG_HEADER_END) : line->html;
+        // a reply's own text, after the quote, from the word joiner that starts it, as edits have it
+        const char *joiner = strstr(body, "\xe2\x81\xa0");
+        if (joiner != NULL && joiner < message) {
+            body = joiner + strlen("\xe2\x81\xa0");
+        }
+        part.kind = VERSION_PART_MESSAGE;
+        part.start = body - line->html;
+        part.end = message - line->html;
+    }
+    return part;
+}
+
+// The lines of the conversation's logs naming the message, oldest first, with their times and pictures
+static GPtrArray *lines_of_message(PurpleAccount *account, const char *name, gboolean is_chat, const char *id) {
+    GPtrArray *lines = g_ptr_array_new_with_free_func((GDestroyNotify)logged_line_free);
+    GList *logs = purple_log_get_logs(is_chat ? PURPLE_LOG_CHAT : PURPLE_LOG_IM, name, account);
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    for (GList *l = logs; l != NULL; l = l->next) {
+        PurpleLogCommonLoggerData *data = ((PurpleLog *)l->data)->logger_data;
+        if (data != NULL && data->path != NULL && g_str_has_suffix(data->path, ".html")) {
+            g_ptr_array_add(paths, g_strdup(data->path));
+        }
+    }
+    g_list_foreach(logs, (GFunc)purple_log_free, NULL);
+    g_list_free(logs);
+    g_ptr_array_sort(paths, by_path);
+    for (guint p = 0; p < paths->len; p++) {
+        const char *path = g_ptr_array_index(paths, p);
+        GPtrArray *logged = read_log(path);
+        char *directory = g_path_get_dirname(path);
+        for (guint i = 0; logged != NULL && i < logged->len; i++) {
+            const char *html = g_ptr_array_index(logged, i);
+            if (strstr(html, id) == NULL) {
+                continue;
+            }
+            LoggedLine *line = g_new0(LoggedLine, 1);
+            line->when = gowhatsapp_logged_time(path, html);
+            line->imageIds = g_array_new(FALSE, FALSE, sizeof(int));
+            line->html = load_logged_images(html, directory, line->imageIds);
+            g_ptr_array_add(lines, line);
+        }
+        g_free(directory);
+        if (logged != NULL) {
+            g_ptr_array_free(logged, TRUE);
+        }
+    }
+    g_ptr_array_free(paths, TRUE);
+    return lines;
+}
+
+static void versions_window_destroyed(GtkWidget *widget, gpointer data) {
+    versions_windows = g_list_remove(versions_windows, widget);
+}
+
+static void open_versions_window(PurpleAccount *account, const char *name, const char *id) {
+    gboolean is_chat = g_str_has_suffix(name, "@g.us");
+    versions_of of = {
+        g_strconcat(GOWHATSAPP_LOG_MARKER_START, id, GOWHATSAPP_LOG_MARKER_END, NULL),
+        g_strconcat(GOWHATSAPP_EDIT_MARKER_START, id, GOWHATSAPP_LOG_MARKER_END, NULL),
+    };
+    GPtrArray *lines = lines_of_message(account, name, is_chat, id);
+    GPtrArray *versions = pickMessageVersions(lines, find_version, &of);
+    g_ptr_array_free(lines, TRUE);
+    g_free(of.message_marker);
+    g_free(of.edit_marker);
+    GtkWidget *window = p_gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    char *chat_title = info_title(account, name, is_chat);
+    char *title = g_strdup_printf("Versions of a message in %s", chat_title);
+    p_gtk_window_set_title((GtkWindow *)window, title);
+    g_free(title);
+    g_free(chat_title);
+    p_gtk_window_set_default_size((GtkWindow *)window, 500, 400);
+    GdkPixbuf *icon = info_icon(account, name, is_chat);
+    if (icon != NULL) {
+        p_gtk_window_set_icon((GtkWindow *)window, icon);
+        g_object_unref(icon);
+    }
+    GtkWidget *text = NULL, *toolbar = NULL, *scrolled = NULL;
+    GtkWidget *page = p_pidgin_create_imhtml(FALSE, &text, &toolbar, &scrolled);
+    p_gtk_imhtml_set_format_functions((GtkIMHtml *)text, GTK_IMHTML_ALL);
+    p_gtk_container_add((GtkContainer *)window, page);
+    versions_windows = g_list_prepend(versions_windows, window);
+    g_signal_connect(window, "destroy", G_CALLBACK(versions_window_destroyed), NULL);
+    p_gtk_widget_show_all(window);
+    // the changes marked as an edit in the conversation marks them
+    char *removed_color = tint_background(text, 0xFFFF, 0, 0);
+    char *added_color = tint_background(text, 0, 0xC0C0, 0);
+    char *html = formatMessageVersions(versions, removed_color, added_color);
+    p_gtk_imhtml_append_text_with_images((GtkIMHtml *)text, html, GTK_IMHTML_NO_SCROLL, NULL);
+    // the pictures are the window's by now
+    g_ptr_array_free(versions, TRUE);
+    g_free(html);
+    g_free(added_color);
+    g_free(removed_color);
+}
+
+static gboolean versions_link_clicked(GtkIMHtml *imhtml, GtkIMHtmlLink *link) {
+    const char *url = p_gtk_imhtml_link_get_url(link);
+    if (url == NULL || !g_str_has_prefix(url, VERSIONS_LINK_SCHEME)) {
+        return FALSE;
+    }
+    gchar **parts = g_strsplit(url + strlen(VERSIONS_LINK_SCHEME), "/", 3);
+    if (g_strv_length(parts) == 3) {
+        char *username = g_uri_unescape_string(parts[0], NULL);
+        char *name = g_uri_unescape_string(parts[1], NULL);
+        char *id = g_uri_unescape_string(parts[2], NULL);
+        PurpleAccount *account = username != NULL ? purple_accounts_find(username, GOWHATSAPP_PRPL_ID) : NULL;
+        if (account != NULL && name != NULL && id != NULL) {
+            open_versions_window(account, name, id);
+        }
+        g_free(id);
+        g_free(name);
+        g_free(username);
+    }
+    g_strfreev(parts);
+    return TRUE;
+}
+
+static void close_versions_windows(void) {
+    while (versions_windows != NULL) {
+        // its handler takes it out of the list
+        p_gtk_widget_destroy(versions_windows->data);
+    }
+}
+
 static void core_quitting(gpointer data) {
     close_info_windows();
+    close_versions_windows();
 }
 
 static gboolean connect_signals(gpointer plugin) {
@@ -2541,6 +2747,10 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gdk_pixbuf_new_from_file) &&
         LOOK_UP(self, gdk_pixbuf_get_file_info) &&
         LOOK_UP(self, gdk_pixbuf_format_get_mime_types);
+    versions_links = info_windows_available &&
+        LOOK_UP(self, gtk_imhtml_class_register_protocol) &&
+        LOOK_UP(self, gtk_imhtml_link_get_url) &&
+        p_gtk_imhtml_class_register_protocol(VERSIONS_LINK_SCHEME, versions_link_clicked, NULL);
     g_module_close(self);
     if (!ui_available) {
         purple_debug_warning(GOWHATSAPP_NAME, "Pidgin's functions not found, edits are shown as notices.\n");
@@ -2562,6 +2772,11 @@ void gowhatsapp_pidgin_edit_uninit(void) {
     gowhatsapp_pidgin_writing_message(NULL);
     if (info_windows_available) {
         close_info_windows();
+        close_versions_windows();
+    }
+    if (versions_links) {
+        p_gtk_imhtml_class_register_protocol(VERSIONS_LINK_SCHEME, NULL, NULL);
+        versions_links = FALSE;
     }
     info_windows_available = FALSE;
     ui_available = FALSE;
@@ -2569,6 +2784,10 @@ void gowhatsapp_pidgin_edit_uninit(void) {
 
 #else
 // built without Pidgin's headers
+
+char *gowhatsapp_mark_changes(const char *previous_html, const char *html, const char *removed_color, const char *added_color) {
+    return g_strdup(html);
+}
 
 void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
 }

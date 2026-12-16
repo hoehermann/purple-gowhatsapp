@@ -105,6 +105,22 @@ In Finch, or another front-end without Pidgin's window, edit a message of ours w
 * Each edit is a line with the new text, "<sender> edited the message from <time>: ...", shown
   and logged; the phone shows ours edited.
 
+### E6. An edited message's versions
+
+Send the test group a message from Pidgin and edit it twice (E3), changing a word each time.
+
+* Its "(edited)" is a link; clicked, a window opens, "Versions of a message in <the group>":
+  the message as sent, under its time and "Sent", then each edit under its time and "Edited",
+  its changes from the one before marked as in E1.
+* The log has each edit's notice with its new text between `<!--gowhatsapp-text-->` and
+  `<!--gowhatsapp-edit <ID>-->`; the conversation shows neither marker.
+* With the message's own line gone from the logs (an edit of a message logged before the
+  plug-in wrote IDs), the window starts with "Earlier versions are not in the log."
+* A message of several lines (Shift+Enter) shows whole in the window, and when its
+  conversation is read back from the logs.
+
+Since: the versions of a message could only be found by reading the log.
+
 ## Reactions
 
 ### R1. A reaction received

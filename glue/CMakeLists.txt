@@ -26,6 +26,8 @@ add_library(${TARGET_NAME} SHARED
     "info.c"
     "log_time.c"
     "log_time.h"
+    "message_versions.c"
+    "message_versions.h"
 )
 add_dependencies(${TARGET_NAME} libwhatsmeow)
 
