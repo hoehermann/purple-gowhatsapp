@@ -1493,7 +1493,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
     for (guint i = 0; i < ids->len; i++) {
         int deleted = gowhatsapp_go_message_deleted(account, g_ptr_array_index(ids, i));
         if (deleted != 0) {
-            gboolean keep = deleted == 1 && purple_account_get_bool(account, GOWHATSAPP_KEEP_DELETED_MESSAGES_OPTION, TRUE);
+            gboolean keep = deleted == 1 && gowhatsapp_keeps_deleted(account, chat_of(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT);
             gowhatsapp_pidgin_delete_message(conv, g_ptr_array_index(ids, i), keep);
             if (!keep) {
                 // gone, with nothing to put reactions under
