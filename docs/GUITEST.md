@@ -210,6 +210,7 @@ Right-click the test group in the buddy list (or its conversation's tab, or Conv
   deleted messages as the chat has it.
 
 Since: the choice for a chat.
+
 ## History
 
 Before these: the conversations logged, as HTML (Preferences, Logging: "HTML", conversations
