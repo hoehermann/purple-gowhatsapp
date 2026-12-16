@@ -1749,32 +1749,68 @@ static gboolean load_earlier(gpointer data);
 #define LOG_OURS_COLOR "#16569E" // as libpurple's HTML logger writes what was sent
 
 /*
- * The time of day a logged line's time gives, as libpurple writes it by the locale (%X): the
- * last H:MM:SS in it, a date before it or not, and in a 12-hour locale AM or PM after it
+ * The locale's mark of the morning or of the afternoon (%p), as libpurple writes a log's times
+ * (%X, in UTF-8); empty in a 24-hour locale
+ */
+static char *day_half_mark(int hour) {
+    struct tm at = {0};
+    at.tm_hour = hour;
+    at.tm_mday = 1;
+    at.tm_year = 100;
+    return g_strdup(purple_utf8_strftime("%p", &at));
+}
+
+/*
+ * The time of day a logged line's time gives: its last three numbers, whatever between them
+ * (04:45:17, 04시 45분 17초), a date before them or not, and in a 12-hour locale the locale's
+ * mark of the afternoon or the morning before or after them (as AM or PM, if not the locale's)
  */
 static gboolean logged_clock(const char *start, const char *end, int *h, int *m, int *s) {
-    gboolean found = FALSE;
-    for (const char *p = start; p < end; p++) {
-        int hh, mm, ss, n = 0;
-        if (!g_ascii_isdigit(*p) || (p > start && g_ascii_isdigit(p[-1]))) {
-            continue;
-        }
-        if (sscanf(p, "%2d:%2d:%2d%n", &hh, &mm, &ss, &n) == 3 && p + n <= end) {
-            const char *after = p + n;
-            while (after < end && g_ascii_isspace(*after)) {
-                after++;
+    char *text = g_strndup(start, end - start);
+    int numbers[3] = {0};
+    int found_numbers = 0;
+    const char *clock_end = NULL;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (g_ascii_isdigit(*p) && (p == text || !g_ascii_isdigit(p[-1]))) {
+            numbers[0] = numbers[1];
+            numbers[1] = numbers[2];
+            numbers[2] = (int)strtol(p, NULL, 10);
+            found_numbers++;
+            for (clock_end = p; g_ascii_isdigit(*clock_end); clock_end++) {
             }
-            if (after < end && g_ascii_tolower(*after) == 'p' && hh < 12) {
-                hh += 12;
-            } else if (after < end && g_ascii_tolower(*after) == 'a' && hh == 12) {
-                hh = 0;
-            }
-            *h = hh;
-            *m = mm;
-            *s = ss;
-            found = TRUE;
         }
     }
+    gboolean found = found_numbers >= 3 && numbers[0] <= 23 && numbers[1] <= 59 && numbers[2] <= 60;
+    if (found) {
+        *h = numbers[0];
+        *m = numbers[1];
+        *s = numbers[2];
+    }
+    if (found && *h <= 12) {
+        char *pm = day_half_mark(13);
+        char *am = day_half_mark(1);
+        gboolean afternoon = FALSE, morning = FALSE;
+        if (pm[0] != '\0' && !purple_strequal(pm, am)) {
+            afternoon = strstr(text, pm) != NULL;
+            morning = !afternoon && am[0] != '\0' && strstr(text, am) != NULL;
+        }
+        if (!afternoon && !morning) {
+            const char *after = clock_end;
+            while (g_ascii_isspace(*after)) {
+                after++;
+            }
+            afternoon = g_ascii_tolower(*after) == 'p';
+            morning = g_ascii_tolower(*after) == 'a';
+        }
+        if (afternoon && *h < 12) {
+            *h += 12;
+        } else if (morning && *h == 12) {
+            *h = 0;
+        }
+        g_free(pm);
+        g_free(am);
+    }
+    g_free(text);
     return found;
 }
 
