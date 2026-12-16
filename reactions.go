@@ -94,9 +94,11 @@ func (handler *Handler) record_reaction(sender types.JID, id types.MessageID, em
 	store := handler.reaction_store()
 	store.mutex.Lock()
 	sender = sender.ToNonAD()
+	own := handler.is_own(sender)
 	kept := []given_reaction{}
 	for _, r := range store.reactions[id] {
-		if r.sender != sender {
+		// ours under either of our ids (one kept before our LID was known, say) replaced alike
+		if r.sender != sender && !(own && handler.is_own(r.sender)) {
 			kept = append(kept, r)
 		}
 	}
@@ -110,6 +112,9 @@ func (handler *Handler) record_reaction(sender types.JID, id types.MessageID, em
 	}
 	if store.db != nil {
 		var err error
+		if lid := handler.client.Store.LID; own && !lid.IsEmpty() {
+			store.db.Exec(`DELETE FROM gowhatsapp_reactions WHERE account = $1 AND message_id = $2 AND sender = $3`, store.owner, id, lid.ToNonAD().String())
+		}
 		if emoji == "" {
 			_, err = store.db.Exec(`DELETE FROM gowhatsapp_reactions WHERE account = $1 AND message_id = $2 AND sender = $3`, store.owner, id, sender.String())
 		} else {
@@ -172,10 +177,18 @@ func (handler *Handler) reactions_text(store *reaction_store, id types.MessageID
 			ours = "1"
 		}
 		sort.Strings(s.names)
-		names := strings.ReplaceAll(strings.Join(s.names, ", "), "\t", " ")
-		lines = append(lines, fmt.Sprintf("%s\t%d\t%s\t%s", emoji, len(s.names), ours, names))
+		// no field splitting the line (a tab) or the lines (a newline), in a name or a reaction,
+		// which is any text a sender chose
+		names := line_field(strings.Join(s.names, ", "))
+		lines = append(lines, fmt.Sprintf("%s\t%d\t%s\t%s", line_field(emoji), len(s.names), ours, names))
 	}
 	return strings.Join(lines, "\n")
+}
+
+var line_field_replacer = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+
+func line_field(text string) string {
+	return line_field_replacer.Replace(text)
 }
 
 // Writes the line of a message's reactions under it anew
@@ -191,6 +204,26 @@ func (handler *Handler) show_reactions(chat types.JID, isGroup bool, id types.Me
 type saved_reaction struct {
 	Sender types.JID
 	Emoji  string
+}
+
+// the reactions an earlier version wrote to a file, into the database in one transaction
+func import_reactions(db *sql.DB, owner string, saved map[types.MessageID][]saved_reaction) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	given := time.Now().UnixNano()
+	for id, reactions := range saved {
+		for _, r := range reactions {
+			given++
+			if _, err := tx.Exec(`INSERT INTO gowhatsapp_reactions (account, message_id, sender, emoji, given) VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (account, message_id, sender) DO NOTHING`, owner, id, r.Sender.String(), r.Emoji, given); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 /*
@@ -210,16 +243,18 @@ func (handler *Handler) load_reactions(db *sql.DB, old_file string) {
 	if data, err := os.ReadFile(old_file); err == nil {
 		saved := map[types.MessageID][]saved_reaction{}
 		if err := json.Unmarshal(data, &saved); err == nil {
-			given := time.Now().UnixNano()
-			for id, reactions := range saved {
-				for _, r := range reactions {
-					given++
-					db.Exec(`INSERT INTO gowhatsapp_reactions (account, message_id, sender, emoji, given) VALUES ($1, $2, $3, $4, $5)
-						ON CONFLICT (account, message_id, sender) DO NOTHING`, handler.username, id, r.Sender.String(), r.Emoji, given)
+			// whole or not at all, the file kept for another try if not
+			if err := import_reactions(db, handler.username, saved); err != nil {
+				handler.log.Errorf("Failed to read the reactions from %s, kept for another try: %v", old_file, err)
+			} else if err := os.Rename(old_file, old_file+".imported"); err != nil {
+				// not read in again, over reactions taken back since
+				handler.log.Errorf("Failed to rename %s once read: %v", old_file, err)
+				if err := os.Remove(old_file); err != nil {
+					handler.log.Errorf("Failed to remove %s once read, which will be read again: %v", old_file, err)
 				}
+			} else {
+				handler.log.Infof("Read the reactions to %d messages from %s into the database.", len(saved), old_file)
 			}
-			os.Rename(old_file, old_file+".imported")
-			handler.log.Infof("Read the reactions to %d messages from %s into the database.", len(saved), old_file)
 		}
 	}
 	rows, err := db.Query(`SELECT message_id, sender, emoji FROM gowhatsapp_reactions WHERE account = $1 ORDER BY given`, handler.username)
@@ -241,6 +276,11 @@ func (handler *Handler) load_reactions(db *sql.DB, old_file string) {
 			continue
 		}
 		loaded[id] = append(loaded[id], given_reaction{sender: jid, emoji: emoji})
+	}
+	if err := rows.Err(); err != nil {
+		// not taken for all of them: read again next time
+		handler.log.Errorf("Failed to read all the reactions: %v", err)
+		return
 	}
 	for id, reactions := range loaded {
 		if _, known := store.reactions[id]; !known {
@@ -290,7 +330,12 @@ func (handler *Handler) send_reaction(recipient types.JID, isGroup bool, referen
 		return fail("the message was not found in the cache.")
 	}
 	// keyed as whatsmeow knows the message's chat and sender
-	reaction := handler.client.BuildReaction(cached_message.Source.Chat, cached_message.Source.Sender, cached_message.ID, emoji)
+	chat, sender := cached_message.Source.Chat, cached_message.Source.Sender
+	if chat.IsEmpty() {
+		// cached before the message's source was kept
+		chat, sender = cached_message.Chat, cached_message.Sender
+	}
+	reaction := handler.client.BuildReaction(chat, sender, cached_message.ID, emoji)
 	_, err := handler.client.SendMessage(context.TODO(), recipient, reaction)
 	if err != nil {
 		return fail(err.Error())
