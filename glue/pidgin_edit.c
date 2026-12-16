@@ -1,4 +1,5 @@
 #include "pidgin_edit.h"
+#include "log_time.h"
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
 
@@ -1098,20 +1099,39 @@ static gboolean populating_popup(GSignalInvocationHint *hint, guint count, const
  * Only logs in HTML are read.
  */
 #define HISTORY_LINES 50
-#define LOG_TIME_START "<span style=\"font-size: smaller\">("
-#define LOG_TIME_END ")</span>"
 #define LOG_HEADER_END "</b></span> "
 
 // A log's lines of messages and notices, oldest first; its document's own lines left out, and
-// libpurple's notice of each time the account disconnected, which would crowd out the messages
+// libpurple's notice of each time the account disconnected, which would crowd out the messages.
+// A message of several lines is logged over as many, the time on the first only and the message's
+// marker at the end of the last: they are one line, as they were one message.
 static GPtrArray *logged_lines(const char *content) {
     GPtrArray *lines = g_ptr_array_new_with_free_func(g_free);
     char *disconnected = g_markup_escape_text(g_dgettext("pidgin", "The account has disconnected and you are no longer in this chat. You will automatically rejoin the chat when the account reconnects."), -1);
     char **all = g_strsplit(content, "\n", -1);
-    for (char **line = all; *line != NULL; line++) {
-        const char *time_start = strstr(*line, LOG_TIME_START);
+    GString *entry = NULL;
+    for (char **line = all; ; line++) {
+        const char *time_start = *line != NULL ? strstr(*line, LOG_TIME_START) : NULL;
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
-        if (time_start == NULL || time_start - *line > 40 || time_end == NULL) {
+        gboolean timed = time_start != NULL && time_start - *line <= 40 && time_end != NULL;
+        gboolean document_end = *line == NULL || g_str_has_prefix(*line, "</p>") || g_str_has_prefix(*line, "</body>") || g_str_has_prefix(*line, "</html>");
+        if (entry != NULL && !timed && !document_end) {
+            // the message's next line
+            g_string_append_printf(entry, "<br>%s", *line);
+            continue;
+        }
+        if (entry != NULL) {
+            gsize length = entry->len;
+            if (length >= 4 && g_ascii_strcasecmp(entry->str + length - 4, "<br>") == 0) {
+                g_string_truncate(entry, length - 4);
+            }
+            g_ptr_array_add(lines, g_string_free(entry, FALSE));
+            entry = NULL;
+        }
+        if (*line == NULL) {
+            break;
+        }
+        if (!timed) {
             continue;
         }
         // as libpurple logs a notice: "(time)</span><b> notice</b>"
@@ -1119,12 +1139,7 @@ static GPtrArray *logged_lines(const char *content) {
         if (time_start == *line && g_str_has_prefix(notice, "<b> ") && g_str_has_prefix(notice + strlen("<b> "), disconnected)) {
             continue;
         }
-        char *html = g_strdup(*line);
-        gsize length = strlen(html);
-        if (length >= 4 && g_ascii_strcasecmp(html + length - 4, "<br>") == 0) {
-            html[length - 4] = '\0';
-        }
-        g_ptr_array_add(lines, html);
+        entry = g_string_new(*line);
     }
     g_strfreev(all);
     g_free(disconnected);
