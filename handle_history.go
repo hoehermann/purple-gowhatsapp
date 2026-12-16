@@ -454,6 +454,13 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			 * it belongs to. It is not a line of conversation: it is kept with the
 			 * reactions heard live, and shown under its message. */
 			if reaction := evt.Message.GetReactionMessage(); reaction != nil {
+				// to a message of this chat only: the store has reactions by message, of any chat
+				if target := reaction.GetKey().GetRemoteJID(); target != "" {
+					if parsed, err := types.ParseJID(target); err != nil || handler.lidToPn(parsed, "history reaction target").ToNonAD() != chat.ToNonAD() {
+						handler.log.Warnf("History for %s: a reaction to a message of %s, dropped.", chat, target)
+						continue
+					}
+				}
 				reactions = append(reactions, history_reaction{sender, reaction.GetKey().GetID(), reaction.GetText(), reaction.GetSenderTimestampMS()})
 				continue
 			}
