@@ -1765,131 +1765,6 @@ static gboolean load_earlier(gpointer data);
 #define LOG_OURS_COLOR "#16569E" // as libpurple's HTML logger writes what was sent
 
 /*
- * The locale's mark of the morning or of the afternoon (%p), as libpurple writes a log's times
- * (%X, in UTF-8); empty in a 24-hour locale
- */
-static char *day_half_mark(int hour) {
-    struct tm at = {0};
-    at.tm_hour = hour;
-    at.tm_mday = 1;
-    at.tm_year = 100;
-    return g_strdup(purple_utf8_strftime("%p", &at));
-}
-
-/*
- * The time of day a logged line's time gives: its last three numbers, whatever between them
- * (04:45:17, 04시 45분 17초), a date before them or not, and in a 12-hour locale the locale's
- * mark of the afternoon or the morning before or after them (as AM or PM, if not the locale's)
- */
-static gboolean logged_clock(const char *start, const char *end, int *h, int *m, int *s, GDate *date) {
-    char *text = g_strndup(start, end - start);
-    int numbers[3] = {0};
-    const char *starts[3] = {NULL};
-    int found_numbers = 0;
-    const char *clock_end = NULL;
-    for (const char *p = text; *p != '\0'; p++) {
-        if (g_ascii_isdigit(*p) && (p == text || !g_ascii_isdigit(p[-1]))) {
-            numbers[0] = numbers[1];
-            numbers[1] = numbers[2];
-            numbers[2] = (int)strtol(p, NULL, 10);
-            starts[0] = starts[1];
-            starts[1] = starts[2];
-            starts[2] = p;
-            found_numbers++;
-            for (clock_end = p; g_ascii_isdigit(*clock_end); clock_end++) {
-            }
-        }
-    }
-    gboolean found = found_numbers >= 3 && numbers[0] <= 23 && numbers[1] <= 59 && numbers[2] <= 60;
-    if (found) {
-        *h = numbers[0];
-        *m = numbers[1];
-        *s = numbers[2];
-    }
-    char *pm = day_half_mark(13);
-    char *am = day_half_mark(1);
-    if (found && found_numbers > 3 && date != NULL) {
-        /*
-         * A date before the time (a message logged later than it came, %x %X): read as the
-         * locale writes it, without a mark of the afternoon or the morning
-         */
-        char *date_text = g_strndup(text, starts[0] - text);
-        for (int i = 0; i < 2; i++) {
-            const char *mark = i == 0 ? pm : am;
-            char *at = mark[0] != '\0' ? strstr(date_text, mark) : NULL;
-            if (at != NULL) {
-                memset(at, ' ', strlen(mark));
-            }
-        }
-        g_date_set_parse(date, date_text);
-        g_free(date_text);
-    }
-    if (found && *h <= 12) {
-        gboolean afternoon = FALSE, morning = FALSE;
-        if (pm[0] != '\0' && !purple_strequal(pm, am)) {
-            afternoon = strstr(text, pm) != NULL;
-            morning = !afternoon && am[0] != '\0' && strstr(text, am) != NULL;
-        }
-        if (!afternoon && !morning) {
-            const char *after = clock_end;
-            while (g_ascii_isspace(*after)) {
-                after++;
-            }
-            afternoon = g_ascii_tolower(*after) == 'p';
-            morning = g_ascii_tolower(*after) == 'a';
-        }
-        if (afternoon && *h < 12) {
-            *h += 12;
-        } else if (morning && *h == 12) {
-            *h = 0;
-        }
-    }
-    g_free(pm);
-    g_free(am);
-    g_free(text);
-    return found;
-}
-
-// when a logged line was written: its log's date and zone, from the log's name, and its own time
-static time_t logged_time(const char *path, const char *line) {
-    char *base = g_path_get_basename(path);
-    int year, month, day, hour, minute, second, zone_hours, zone_minutes;
-    char sign;
-    time_t when = 0;
-    if (sscanf(base, "%4d-%2d-%2d.%2d%2d%2d%c%2d%2d", &year, &month, &day, &hour, &minute, &second, &sign, &zone_hours, &zone_minutes) == 9) {
-        GTimeZone *zone = g_time_zone_new_offset((sign == '-' ? -1 : 1) * (zone_hours * 3600 + zone_minutes * 60));
-        const char *time_start = strstr(line, LOG_TIME_START);
-        const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
-        int h = hour, m = minute, s = second;
-        GDate *date = g_date_new();
-        if (time_end != NULL) {
-            logged_clock(time_start + strlen(LOG_TIME_START), time_end, &h, &m, &s, date);
-        }
-        // a line's own date, as given; else the log's
-        gboolean dated = g_date_valid(date);
-        if (dated) {
-            year = g_date_get_year(date);
-            month = g_date_get_month(date);
-            day = g_date_get_day(date);
-        }
-        g_date_free(date);
-        GDateTime *at = g_date_time_new(zone, year, month, day, h, m, s);
-        if (at != NULL) {
-            when = g_date_time_to_unix(at);
-            if (!dated && hour * 3600 + minute * 60 + second - (h * 3600 + m * 60 + s) > 12 * 3600) {
-                // past midnight, in a log begun the day before (a little before the log's opening
-                // is a message come late, the log opened as it came)
-                when += 24 * 3600;
-            }
-            g_date_time_unref(at);
-        }
-        g_time_zone_unref(zone);
-    }
-    g_free(base);
-    return when;
-}
-
-/*
  * The oldest message of the logs with an ID: the ID, whether ours, when; FALSE if there is none.
  * And when the logs start, with their oldest line, an ID or not (lines logged before IDs were):
  * what the phone tells from then on, the logs have already.
@@ -1904,7 +1779,7 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
         for (guint i = 0; lines != NULL && i < lines->len && !found; i++) {
             const char *line = g_ptr_array_index(lines, i);
             if (*start == 0 && strstr(line, LOG_TIME_START) != NULL) {
-                *start = logged_time(path, line);
+                *start = gowhatsapp_logged_time(path, line);
             }
             const char *marker = strstr(line, GOWHATSAPP_LOG_MARKER_START);
             const char *end = marker != NULL ? strstr(marker, GOWHATSAPP_LOG_MARKER_END) : NULL;
@@ -1916,7 +1791,7 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
             const char *color = strstr(line, LOG_OURS_COLOR);
             const char *time_start = strstr(line, LOG_TIME_START);
             *ours = color != NULL && time_start != NULL && color < time_start;
-            *when = logged_time(path, line);
+            *when = gowhatsapp_logged_time(path, line);
             found = TRUE;
         }
         if (lines != NULL) {
