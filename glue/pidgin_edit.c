@@ -1393,7 +1393,7 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         char *new_text = g_strndup(text + strlen(GOWHATSAPP_TEXT_MARKER), edit - text - strlen(GOWHATSAPP_TEXT_MARKER));
         char *rest = edit_end + strlen(GOWHATSAPP_LOG_MARKER_END);
         if (gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
-            g_hash_table_add(edited, g_strdup(edited_id));
+            g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
@@ -1463,7 +1463,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
      * of messages has it
      */
     for (guint i = 0; i < ids->len; i++) {
-        if (g_hash_table_contains(edited, g_ptr_array_index(ids, i))) {
+        if (g_hash_table_lookup_extended(edited, g_ptr_array_index(ids, i), NULL, NULL)) {
             continue;
         }
         char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), g_ptr_array_index(ids, i));
