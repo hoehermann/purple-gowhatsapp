@@ -2033,17 +2033,22 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
         g_free(key);
         return;
     }
-    // written to a file, or not (it could not be opened): its path, as the log closes
-    char *path = g_strdup(phone_log_path(g_hash_table_lookup(phone_logs, key)));
-    gboolean opened = g_hash_table_remove(phone_logs, key); // closes the log
-    gboolean skipped = g_hash_table_remove(phone_skipped, key);
-    g_free(key);
     /*
      * The end of an answer not had (the phone could not be asked), or not kept (its log not
      * opened, or not to be written): asked for again when scrolled to the top again; an answer
      * with no messages is the end of what the phone has
      */
     gboolean send_failed = gwamsg->text != NULL && gwamsg->text[0] != '\0';
+    char *path = NULL;
+    gboolean opened = FALSE, skipped = FALSE;
+    if (!send_failed) {
+        // written to a file, or not (it could not be opened): its path, as the log closes; a
+        // request not sent has no answer, and leaves that of one made since as it is
+        path = g_strdup(phone_log_path(g_hash_table_lookup(phone_logs, key)));
+        opened = g_hash_table_remove(phone_logs, key); // closes the log
+        skipped = g_hash_table_remove(phone_skipped, key);
+    }
+    g_free(key);
     gboolean failed = send_failed || (opened && path == NULL) || skipped;
     PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
     GtkIMHtml *imhtml = NULL;
