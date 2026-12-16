@@ -106,14 +106,32 @@ func (handler *Handler) history_request_failed(chat types.JID, isGroup bool) {
 }
 
 /*
- * A chat cleared or deleted: an answer to a request of before is not logged, as the chat now
- * starts after it.
+ * How many times each chat was cleared or deleted, by account and chat: an answer of the phone
+ * taken before is not logged after (history arrives on a goroutine of its own). Counted, and
+ * the clearing passed on, under the lock the answer is passed on under.
  */
-func (handler *Handler) history_forget_pending(chat types.JID) {
+var history_clear_mutex sync.Mutex
+var history_clears = map[string]int{}
+
+func history_clear_count(key string) int {
+	history_clear_mutex.Lock()
+	defer history_clear_mutex.Unlock()
+	return history_clears[key]
+}
+
+/*
+ * A chat cleared or deleted: an answer to a request of before is not logged, as the chat now
+ * starts after it; pass_on passes the clearing on.
+ */
+func (handler *Handler) history_clearing(chat types.JID, pass_on func()) {
 	key := account_chat(handler.account, chat)
+	history_clear_mutex.Lock()
+	defer history_clear_mutex.Unlock()
+	history_clears[key]++
 	if _, pending := history_to_log.Load(key); pending {
 		history_to_log.Store(key, history_past_logs{cleared: true})
 	}
+	pass_on()
 }
 
 func account_chat(account *PurpleAccount, chat types.JID) string {
@@ -416,6 +434,8 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				}
 			}
 		}
+		// as cleared before the answer is taken: cleared after, it is not logged
+		clears := history_clear_count(account_chat(handler.account, chat))
 		past_value, to_log := history_to_log.LoadAndDelete(account_chat(handler.account, chat))
 		if to_log {
 			past, _ := past_value.(history_past_logs)
@@ -475,6 +495,13 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 		}
 
 		if to_log {
+			history_clear_mutex.Lock()
+			if history_clears[account_chat(handler.account, chat)] != clears {
+				history_clear_mutex.Unlock()
+				handler.log.Infof("History for %s: the chat was cleared as the answer came, dropped.", chat)
+				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+				continue
+			}
 			// before the oldest of the logs: a log of its own, then the conversation goes on into it
 			for _, entry := range entries {
 				name := entry.pushName
@@ -486,8 +513,9 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 				}
 				purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, entry.sender.ToNonAD().String(), name, ours, entry.timestamp, escape_text(entry.text), entry.id)
 			}
-			refresh_reactions(entries)
 			purple_log_history_message(handler.account, chat.ToNonAD().String(), isGroup, "", "", false, time.Time{}, "", "")
+			history_clear_mutex.Unlock()
+			refresh_reactions(entries)
 			continue
 		}
 		for _, entry := range entries {
