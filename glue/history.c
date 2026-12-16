@@ -31,9 +31,12 @@ gowhatsapp_history_suppress_requests(gboolean suppress) {
  */
 void
 gowhatsapp_display_history_message(gowhatsapp_message_t *gwamsg) {
-    // the conversation filled from Pidgin's logs may show it already: not shown, nor logged, twice
-    PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
-    if (conv != NULL && gowhatsapp_pidgin_shows_message(conv, gwamsg->messageId)) {
+    /*
+     * Pidgin asks the phone only past its logs, and logs its answers (see
+     * gowhatsapp_pidgin_history_logged): one coming here is to a request given up on and asked
+     * again, come late, which the conversation, filled from the logs, is not to show
+     */
+    if (gowhatsapp_pidgin_history_available()) {
         return;
     }
     gowhatsapp_display_text_message(

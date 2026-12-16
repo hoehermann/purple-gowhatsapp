@@ -44,8 +44,6 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
 
 // Writes the line of a message's reactions under it anew; see show_reactions in reactions.go for the text
 void gowhatsapp_pidgin_show_reactions(PurpleConversation *conv, const char *id, const char *text);
-// Whether the conversation shows the message with this ID already
-gboolean gowhatsapp_pidgin_shows_message(PurpleConversation *conv, const char *id);
 
 // A message deleted for everyone: struck out where it stands if kept, else taken out
 void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, gboolean keep);

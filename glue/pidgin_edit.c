@@ -1018,12 +1018,6 @@ static void place_reactions(PurpleConversation *conv, GtkIMHtml *imhtml, const c
     }
 }
 
-// whether the conversation shows the message, written with its ID, live or from the logs
-gboolean gowhatsapp_pidgin_shows_message(PurpleConversation *conv, const char *id) {
-    GtkIMHtml *imhtml = get_imhtml(conv);
-    return imhtml != NULL && id != NULL && get_mark(imhtml->text_buffer, MARK_START, id) != NULL;
-}
-
 void gowhatsapp_pidgin_show_reactions(PurpleConversation *conv, const char *id, const char *text) {
     GtkIMHtml *imhtml = get_imhtml(conv);
     if (imhtml == NULL) {
@@ -2405,9 +2399,6 @@ char *gowhatsapp_pidgin_take_edit(PurpleConversation *conv) {
 }
 
 void gowhatsapp_pidgin_show_reactions(PurpleConversation *conv, const char *id, const char *text) {
-}
-gboolean gowhatsapp_pidgin_shows_message(PurpleConversation *conv, const char *id) {
-    return FALSE;
 }
 
 void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, gboolean keep) {
