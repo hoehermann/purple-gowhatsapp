@@ -54,6 +54,7 @@ static char *pictures_of(const MessageVersion *version, GArray *imageIds) {
 GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer data) {
     GPtrArray *versions = g_ptr_array_new_with_free_func((GDestroyNotify)message_version_free);
     gboolean editFollows = FALSE;
+    gboolean sending = FALSE; // the last version is the message as sent, which may be logged in parts
     for (guint i = 0; i < lines->len; i++) {
         LoggedLine *line = g_ptr_array_index(lines, i);
         VersionPart part = find(line, data);
@@ -68,6 +69,20 @@ GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer da
             continue;
         }
         gsize end = part.end > length ? length : part.end;
+        MessageVersion *last = versions->len > 0 ? g_ptr_array_index(versions, versions->len - 1) : NULL;
+        if (part.kind == VERSION_PART_MESSAGE && sending && last != NULL && !editFollows) {
+            // the next part of the message as sent (a picture, its link and its caption are logged apart): one version
+            char *part_html = g_strndup(line->html + part.start, end > part.start ? end - part.start : 0);
+            char *joined = g_strdup_printf("%s<br>%s", last->html, part_html);
+            g_free(part_html);
+            g_free(last->html);
+            last->html = joined;
+            if (line->imageIds != NULL) {
+                g_array_append_vals(last->imageIds, line->imageIds->data, line->imageIds->len);
+            }
+            continue;
+        }
+        sending = part.kind == VERSION_PART_MESSAGE && last == NULL;
         MessageVersion *version = g_new0(MessageVersion, 1);
         version->when = line->when;
         version->html = g_strndup(line->html + part.start, end > part.start ? end - part.start : 0);
@@ -75,7 +90,6 @@ GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer da
         line->imageIds = NULL;
         version->edit = part.kind == VERSION_PART_EDIT || part.kind == VERSION_PART_CAPTION_EDIT || editFollows || versions->len > 0;
         editFollows = FALSE;
-        MessageVersion *last = versions->len > 0 ? g_ptr_array_index(versions, versions->len - 1) : NULL;
         if (part.kind == VERSION_PART_CAPTION_EDIT && last != NULL) {
             // the pictures as before, the new caption (if any) under them
             char *pictures = pictures_of(last, version->imageIds);
@@ -102,8 +116,8 @@ char *formatMessageVersions(GPtrArray *versions, const char *removedColor, const
     }
     for (guint i = 0; i < versions->len; i++) {
         MessageVersion *version = g_ptr_array_index(versions, i);
-        struct tm when;
-        localtime_r(&version->when, &when);
+        // copied, as localtime_r is not to be had everywhere (MinGW declares it only on demand)
+        struct tm when = *localtime(&version->when);
         g_string_append_printf(html, "<font size=\"2\">(%s)</font> <b>%s</b><br>", purple_date_format_long(&when), version->edit ? "Edited" : "Sent");
         if (i == 0) {
             g_string_append(html, version->html);

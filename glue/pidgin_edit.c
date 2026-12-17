@@ -2538,8 +2538,9 @@ static VersionPart find_version(const LoggedLine *line, gpointer data) {
         part.kind = VERSION_PART_MESSAGE;
         part.start = body - line->html;
         part.end = message - line->html;
+        // any part of it: a picture's caption is logged apart from the picture
         const char *picture = strstr(body, "<img ");
-        of->pictured = picture != NULL && picture < message;
+        of->pictured = of->pictured || (picture != NULL && picture < message);
     }
     return part;
 }

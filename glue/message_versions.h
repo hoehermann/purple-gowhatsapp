@@ -50,9 +50,10 @@ void message_version_free(MessageVersion *version);
 
 /*
  * The versions, oldest first, of the lines (of LoggedLine, oldest first), as a GPtrArray freeing
- * them; the pictures of other lines unreferenced. One that repeats the version before it is left
- * out. A new caption goes under the pictures of the version before it, as the log has the caption
- * only.
+ * them; the pictures of other lines unreferenced. The parts of the message as sent, logged one
+ * after another (a picture, its link, its caption), are one version. One that repeats the version
+ * before it is left out. A new caption goes under the pictures of the version before it, as the
+ * log has the caption only.
  */
 GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer data);
 
