@@ -1778,7 +1778,9 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
         GPtrArray *lines = read_log(path);
         for (guint i = 0; lines != NULL && i < lines->len && !found; i++) {
             const char *line = g_ptr_array_index(lines, i);
-            if (*start == 0 && strstr(line, LOG_TIME_START) != NULL) {
+            // a message's line, its time in its header: not a notice's, which starts with its time
+            const char *line_time = strstr(line, LOG_TIME_START);
+            if (*start == 0 && line_time != NULL && line_time != line) {
                 *start = gowhatsapp_logged_time(path, line);
             }
             const char *marker = strstr(line, GOWHATSAPP_LOG_MARKER_START);
@@ -1802,14 +1804,16 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
     return found;
 }
 
-// whether the chat was cleared or deleted on another device, as its logs note
-static gboolean logs_cleared(PurpleConversation *conv) {
+// whether the chat was cleared or deleted on another device, as its logs note: 1 if so, 0 if not, -1 if a log could not be read
+static int logs_cleared(PurpleConversation *conv) {
     GPtrArray *paths = list_logs(conv);
-    gboolean cleared = FALSE;
-    for (guint p = 0; p < paths->len && !cleared; p++) {
+    int cleared = 0;
+    for (guint p = 0; p < paths->len && cleared == 0; p++) {
         gchar *content = NULL;
         if (g_file_get_contents(g_ptr_array_index(paths, p), &content, NULL, NULL)) {
-            cleared = strstr(content, GOWHATSAPP_CLEARED_MARKER) != NULL;
+            cleared = strstr(content, GOWHATSAPP_CLEARED_MARKER) != NULL ? 1 : 0;
+        } else {
+            cleared = -1;
         }
         g_free(content);
     }
@@ -1836,7 +1840,12 @@ static void ask_phone(PurpleConversation *conv, history_state *state) {
         // the answer goes into the logs, which this conversation is not to have, or not as read back
         return;
     }
-    if (logs_cleared(conv)) {
+    int cleared = logs_cleared(conv);
+    if (cleared < 0) {
+        // where the logs start is not known: asked when they can be read
+        return;
+    }
+    if (cleared > 0) {
         // what the phone was told to forget is not asked of it
         state->asked_phone = TRUE;
         return;
@@ -1964,6 +1973,11 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
             // a conversation with no logs read back starts before all logs: now after this one, older than what it shows
             set_place(state->live_mark != NULL ? &state->live : &state->end, path, G_MAXINT);
         }
+        // at once, in place of a scroll's call queued, if any, which this does
+        if (state->idle) {
+            g_source_remove(state->idle);
+            state->idle = 0;
+        }
         load_earlier(conv);
     }
     g_free(path);
@@ -1983,6 +1997,16 @@ static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
  * decides for itself whether it is kept
  */
 void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
+    // its open conversations no longer wait for those answers: asked again when scrolled back
+    for (GList *c = purple_get_conversations(); c != NULL; c = c->next) {
+        PurpleConversation *conv = c->data;
+        GtkIMHtml *imhtml = NULL;
+        history_state *state = purple_conversation_get_account(conv) == account ? history_of(conv, &imhtml) : NULL;
+        if (state != NULL && state->awaiting_phone != 0) {
+            state->awaiting_phone = 0;
+            state->asked_phone = FALSE;
+        }
+    }
     if (phone_logs == NULL) {
         return;
     }
