@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -32,6 +33,17 @@ func (handler *Handler) wipes_deleted(chat types.JID, isGroup bool, own bool) bo
 	c_chat := C.CString(chat.ToNonAD().String())
 	defer C.free(unsafe.Pointer(c_chat))
 	return C.gowhatsapp_wipes_deleted(handler.account, c_chat, C.gboolean(bool_to_Cchar(isGroup)), C.gboolean(bool_to_Cchar(own))) != 0
+}
+
+/*
+ * Whether a message deleted for everyone was ours: as the cache has it, else if we deleted it, and
+ * its key says it was ours too (a key's FromMe is as seen by whoever deleted it).
+ */
+func (handler *Handler) deleted_is_own(deleted_by_me bool, key *waCommon.MessageKey) bool {
+	if cached_message := handler.lookup_cached_message_by_id(key.GetID()); cached_message != nil {
+		return cached_message.Source.IsFromMe
+	}
+	return deleted_by_me && key.GetFromMe()
 }
 
 /*

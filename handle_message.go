@@ -196,7 +196,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 				described := handler.describe_cached_message(deleted_id)
 				versions := handler.versions_note(info.MessageSource.Chat, deleted_id)
 				// struck out, or taken out, where it stands; wiped, nothing of it told any more
-				if handler.show_deletion(info.MessageSource.Chat, info.MessageSource.IsGroup, pm.GetKey().GetFromMe(), deleted_id, wipe_as_set) {
+				if handler.show_deletion(info.MessageSource.Chat, info.MessageSource.IsGroup, handler.deleted_is_own(info.MessageSource.IsFromMe, pm.GetKey()), deleted_id, wipe_as_set) {
 					described, versions = "a message", ""
 				}
 				text += fmt.Sprintf("deleted %s.", described)
