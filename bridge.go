@@ -641,11 +641,11 @@ func edited_key(account *PurpleAccount, id types.MessageID) string {
 
 /*
  * The note an edited message's deletion notice ends with, leading to its versions, as HTML: in
- * Pidgin only, which opens them; "" for a message not known to be edited. Asked as it is deleted,
- * after which it is forgotten.
+ * Pidgin only, which opens them; "" for a message not known to be edited. Asked before a deletion
+ * is sent, which may fail and be tried again: not forgotten then (edits are few).
  */
 func (handler *Handler) versions_note(chat types.JID, id types.MessageID) string {
-	if _, edited := edited_messages.LoadAndDelete(edited_key(handler.account, id)); !edited || C.gowhatsapp_account_exists(handler.account) != 1 {
+	if _, edited := edited_messages.Load(edited_key(handler.account, id)); !edited || C.gowhatsapp_account_exists(handler.account) != 1 {
 		return ""
 	}
 	c_chat := C.CString(chat.ToNonAD().String())
