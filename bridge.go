@@ -469,12 +469,19 @@ func purple_show_reactions(account *PurpleAccount, remoteJid string, isGroup boo
 }
 
 /*
- * This will strike out, or take out, a message deleted for everyone, where Pidgin's window shows it.
+ * This will strike out, or take out, a message deleted for everyone, where Pidgin's window shows it;
+ * wiped, also blank it in the logs, from when it was sent (zero if not known) on.
  */
-func purple_show_deletion(account *PurpleAccount, remoteJid string, isGroup bool, id string) {
+func purple_show_deletion(account *PurpleAccount, remoteJid string, isGroup bool, id string, wipe bool, sent time.Time) {
+	var timestamp int64
+	if !sent.IsZero() {
+		timestamp = sent.Unix()
+	}
 	cmessage := C.struct_gowhatsapp_message{
 		account:   account,
 		msgtype:   C.char(C.gowhatsapp_message_type_deletion),
+		subtype:   bool_to_Cchar(wipe),
+		timestamp: C.time_t(timestamp),
 		remoteJid: C.CString(remoteJid),
 		messageId: C.CString(id),
 		isGroup:   bool_to_Cchar(isGroup),

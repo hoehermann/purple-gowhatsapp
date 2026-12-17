@@ -192,11 +192,16 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			} else if pm.Type != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE {
 				// the sender deleted a message for everyone
 				// Type must be checked for presence since REVOKE is the enum's zero value
-				text += fmt.Sprintf("deleted %s.", handler.describe_cached_message(pm.GetKey().GetID()))
-				note = handler.versions_note(info.MessageSource.Chat, pm.GetKey().GetID())
-				// struck out, or taken out, where it stands
-				purple_show_deletion(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, pm.GetKey().GetID())
-				handler.forget_cached_message(pm.GetKey().GetID())
+				deleted_id := pm.GetKey().GetID()
+				described := handler.describe_cached_message(deleted_id)
+				versions := handler.versions_note(info.MessageSource.Chat, deleted_id)
+				// struck out, or taken out, where it stands; wiped, nothing of it told any more
+				if handler.show_deletion(info.MessageSource.Chat, info.MessageSource.IsGroup, pm.GetKey().GetFromMe(), deleted_id) {
+					described, versions = "a message", ""
+				}
+				text += fmt.Sprintf("deleted %s.", described)
+				note = versions
+				handler.forget_cached_message(deleted_id)
 			}
 		}
 	}

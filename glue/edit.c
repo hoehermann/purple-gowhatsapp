@@ -1,6 +1,7 @@
 #include "gowhatsapp.h"
 #include "constants.h"
 #include "pidgin_edit.h"
+#include "log_wipe.h"
 
 // The name a message's author goes by in the conversation
 static char *sender_name(PurpleAccount *account, const char *senderJid, const char *pushName) {
@@ -48,12 +49,24 @@ void gowhatsapp_show_reactions(gowhatsapp_message_t *gwamsg) {
 
 /*
  * A message was deleted for everyone: Pidgin's window strikes it out, or takes it out, as set for
- * the account. The notice of the deletion is a message of its own.
+ * the account. The notice of the deletion is a message of its own. Wiped (subtype), it is blanked
+ * in the logs, from when it was sent (timestamp, 0 if not known) on, and in the window.
  */
 void gowhatsapp_show_deletion(gowhatsapp_message_t *gwamsg) {
-    PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
+    PurpleConversationType type = gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM;
+    PurpleConversation *conv = purple_find_conversation_with_account(type, gwamsg->remoteJid, gwamsg->account);
+    gboolean wipe = gwamsg->subtype != 0;
     if (conv != NULL) {
-        gowhatsapp_pidgin_delete_message(conv, gwamsg->messageId, gowhatsapp_keeps_deleted(gwamsg->account, gwamsg->remoteJid, gwamsg->isGroup));
+        gboolean keep = gowhatsapp_keeps_deleted(gwamsg->account, gwamsg->remoteJid, gwamsg->isGroup);
+        if (keep && wipe) {
+            gowhatsapp_pidgin_blank_message(conv, gwamsg->messageId);
+        } else {
+            gowhatsapp_pidgin_delete_message(conv, gwamsg->messageId, keep);
+        }
+    }
+    if (wipe) {
+        // a minute before, as the log may have been begun by the clock of another
+        wipeLoggedMessage(gwamsg->account, type, conv != NULL ? purple_conversation_get_name(conv) : gwamsg->remoteJid, gwamsg->timestamp > 60 ? gwamsg->timestamp - 60 : 0, gwamsg->messageId);
     }
 }
 
@@ -109,6 +122,42 @@ static PurpleBlistNode *choice_node(PurpleBlistNode *node, PurpleAccount **accou
     return found != NULL ? found : node;
 }
 
+/*
+ * Whether messages deleted for everyone, one's own or others', are wiped from the logs: as set for
+ * the contact or the group chat (node, if any), else as set for the account
+ */
+gboolean wipesDeletedMessages(PurpleAccount *account, PurpleBlistNode *node, gboolean own) {
+    const char *set = node != NULL ? purple_blist_node_get_string(node, own ? GOWHATSAPP_WIPE_OWN_DELETED_NODE_KEY : GOWHATSAPP_WIPE_OTHERS_DELETED_NODE_KEY) : NULL;
+    if (purple_strequal(set, "wipe")) {
+        return TRUE;
+    }
+    if (purple_strequal(set, "keep")) {
+        return FALSE;
+    }
+    return purple_account_get_bool(account, own ? GOWHATSAPP_WIPE_OWN_DELETED_OPTION : GOWHATSAPP_WIPE_OTHERS_DELETED_OPTION, own);
+}
+
+void setWipesDeletedMessages(PurpleBlistNode *node, gboolean own, gboolean wipe) {
+    purple_blist_node_set_string(node, own ? GOWHATSAPP_WIPE_OWN_DELETED_NODE_KEY : GOWHATSAPP_WIPE_OTHERS_DELETED_NODE_KEY, wipe ? "wipe" : "keep");
+}
+
+gboolean gowhatsapp_wipes_deleted(PurpleAccount *account, const char *chat, gboolean isGroup, gboolean own) {
+    return wipesDeletedMessages(account, chat_node(account, chat, isGroup), own);
+}
+
+// The data of a menu item choosing to wipe or to keep
+#define WIPE_CHOICE(own, wipe) GINT_TO_POINTER(((own) ? 2 : 0) | ((wipe) ? 1 : 0))
+
+static void wipe_picked(PurpleBlistNode *node, gpointer data) {
+    PurpleAccount *account;
+    const char *chat;
+    gboolean isGroup;
+    PurpleBlistNode *chosen = choice_node(node, &account, &chat, &isGroup);
+    if (chosen != NULL) {
+        setWipesDeletedMessages(chosen, (GPOINTER_TO_INT(data) & 2) != 0, (GPOINTER_TO_INT(data) & 1) != 0);
+    }
+}
+
 static void deleted_picked(PurpleBlistNode *node, gpointer data) {
     PurpleAccount *account;
     const char *chat;
@@ -138,6 +187,17 @@ static void deleted_menu(PurpleBlistNode *node, GList **menu, gpointer data) {
     }
     if (node_keeps_deleted(chosen) != DELETED_AS_ACCOUNT) {
         *menu = g_list_append(*menu, purple_menu_action_new("Messages Deleted for Everyone as for the Account", PURPLE_CALLBACK(deleted_picked), GINT_TO_POINTER(DELETED_AS_ACCOUNT), NULL));
+    }
+    // and whether they are wiped from the logs
+    if (wipesDeletedMessages(account, chosen, TRUE)) {
+        *menu = g_list_append(*menu, purple_menu_action_new("Keep My Deleted Messages in the Log", PURPLE_CALLBACK(wipe_picked), WIPE_CHOICE(TRUE, FALSE), NULL));
+    } else {
+        *menu = g_list_append(*menu, purple_menu_action_new("Wipe My Deleted Messages from the Log", PURPLE_CALLBACK(wipe_picked), WIPE_CHOICE(TRUE, TRUE), NULL));
+    }
+    if (wipesDeletedMessages(account, chosen, FALSE)) {
+        *menu = g_list_append(*menu, purple_menu_action_new("Keep Others' Deleted Messages in the Log", PURPLE_CALLBACK(wipe_picked), WIPE_CHOICE(FALSE, FALSE), NULL));
+    } else {
+        *menu = g_list_append(*menu, purple_menu_action_new("Wipe Others' Deleted Messages from the Log", PURPLE_CALLBACK(wipe_picked), WIPE_CHOICE(FALSE, TRUE), NULL));
     }
 }
 

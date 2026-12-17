@@ -63,8 +63,10 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
 		return fail(err.Error())
 	}
 	// this device gets no echo of what it sends: told as a deletion received is
+	if handler.show_deletion(recipient, isGroup, true, id) {
+		described, note = "a message", ""
+	}
 	purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, time.Now(), escape_text("deleted "+described+".")+note, nil)
-	purple_show_deletion(handler.account, recipient.ToNonAD().String(), isGroup, id)
 	handler.forget_cached_message(id)
 	return true
 }

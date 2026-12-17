@@ -42,6 +42,9 @@ void gowhatsapp_pidgin_show_reactions(PurpleConversation *conv, const char *id, 
 // A message deleted for everyone: struck out where it stands if kept, else taken out
 void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, gboolean keep);
 
+// ...wiped from the logs, but kept: its text replaced by "(deleted)", as a tab filled from the logs shows it
+void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id);
+
 // The ID of the message being edited in the conversation's input field, if any, ending the edit
 char *gowhatsapp_pidgin_take_edit(PurpleConversation *conv);
 

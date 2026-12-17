@@ -37,6 +37,11 @@ CHARCONSTANT(GOWHATSAPP_DISCARD_OLD_MESSAGES_OPTION, "discard-old-messages");
 CHARCONSTANT(GOWHATSAPP_KEEP_DELETED_MESSAGES_OPTION, "keep-deleted-messages");
 // for a contact or a group chat, as the account has it unless set
 CHARCONSTANT(GOWHATSAPP_KEEP_DELETED_NODE_KEY, "gowhatsapp-keep-deleted");
+CHARCONSTANT(GOWHATSAPP_WIPE_OWN_DELETED_OPTION, "wipe-own-deleted");
+CHARCONSTANT(GOWHATSAPP_WIPE_OTHERS_DELETED_OPTION, "wipe-others-deleted");
+// for a contact or a group chat, "wipe" or "keep", as the account has it unless set
+CHARCONSTANT(GOWHATSAPP_WIPE_OWN_DELETED_NODE_KEY, "gowhatsapp-wipe-own-deleted");
+CHARCONSTANT(GOWHATSAPP_WIPE_OTHERS_DELETED_NODE_KEY, "gowhatsapp-wipe-others-deleted");
 CHARCONSTANT(GOWHATSAPP_EMBED_MAX_FILE_SIZE_OPTION, "embed-max-file-size");
 CHARCONSTANT(GOWHATSAPP_TRUSTED_URL_REGEX_OPTION, "trusted-url-regex");
 CHARCONSTANT(GOWHATSAPP_TRUSTED_URL_REGEX_DEFAULT, "");

@@ -491,6 +491,34 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
     return TRUE;
 }
 
+// in place of a message wiped from the logs
+#define WIPED_HTML "<font size=\"2\"><i>(deleted)</i></font>"
+
+void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
+    GtkIMHtml *imhtml = get_imhtml(conv);
+    GtkTextBuffer *buffer = imhtml != NULL ? imhtml->text_buffer : NULL;
+    GtkTextMark *body_mark = buffer != NULL ? get_mark(buffer, MARK_BODY, id) : NULL;
+    GtkTextMark *end_mark = buffer != NULL ? get_mark(buffer, MARK_END, id) : NULL;
+    if (body_mark == NULL || end_mark == NULL) {
+        return;
+    }
+    GtkTextIter body, end;
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, end_mark);
+    // right gravity: after what is written
+    GtkTextMark *after = p_gtk_text_buffer_create_mark(buffer, NULL, &end, FALSE);
+    p_gtk_imhtml_delete(imhtml, &body, &end);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
+    p_gtk_imhtml_insert_html_at_iter(imhtml, WIPED_HTML, GTK_IMHTML_NO_SCROLL, &body);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, after);
+    p_gtk_text_buffer_move_mark(buffer, end_mark, &end);
+    p_gtk_text_buffer_delete_mark(buffer, after);
+    // nor compared with, if edited
+    char *key = g_strconcat(EDITED_KEY, id, NULL);
+    g_object_set_data(G_OBJECT(buffer), key, NULL);
+    g_free(key);
+}
+
 /*
  * A message deleted for everyone: struck out where it stands, or taken out with the line break
  * before it, which Pidgin put there for it, and anything under it (the line of its reactions).
@@ -1219,6 +1247,22 @@ static char *load_logged_images(const char *html, const char *directory, GArray 
     return g_string_free(out, FALSE);
 }
 
+// Whether a logged message's text is all blanks, as wiped, but for line breaks
+static gboolean is_wiped(const char *text) {
+    for (const char *at = text; *at != '\0';) {
+        if (g_ascii_strncasecmp(at, "<br>", 4) == 0) {
+            at += 4;
+        } else if (g_ascii_strncasecmp(at, "<br/>", 5) == 0) {
+            at += 5;
+        } else if (is_space(*at)) {
+            at++;
+        } else {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 // Inserts HTML at the mark, of right gravity, which stays after it
 static void insert_at(GtkIMHtml *imhtml, GtkTextMark *at, const char *html) {
     GtkTextIter where;
@@ -1477,7 +1521,9 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         g_free(header);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_BODY, id, &where);
-        insert_at(imhtml, at, marker != NULL ? marker + strlen(BODY_MARKER) : body);
+        const char *text = marker != NULL ? marker + strlen(BODY_MARKER) : body;
+        // wiped, but for its marks: shown as it was when wiped
+        insert_at(imhtml, at, is_wiped(text) ? WIPED_HTML : text);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
         set_mark(buffer, MARK_END, id, &where);
     } else {
@@ -2887,6 +2933,9 @@ void gowhatsapp_pidgin_show_reactions(PurpleConversation *conv, const char *id, 
 }
 
 void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, gboolean keep) {
+}
+
+void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
 }
 
 gboolean gowhatsapp_pidgin_open_info(PurpleAccount *account, const char *name) {

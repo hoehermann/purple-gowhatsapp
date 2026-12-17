@@ -100,5 +100,8 @@ void gowhatsapp_free_message(gowhatsapp_message_t *gwamsg);
 // for looking up alias locally
 extern const char * gowhatsapp_blist_get_alias(PurpleAccount *account, const char *who);
 
+// whether a message deleted for everyone, one's own or another's, is wiped from the logs, as set for the chat
+extern gboolean gowhatsapp_wipes_deleted(PurpleAccount *account, const char *chat, gboolean isGroup, gboolean own);
+
 // the note leading to an edited message's versions, for its deletion's notice; NULL where none open
 extern char *gowhatsapp_versions_note(PurpleAccount *account, const char *chat, const char *id);

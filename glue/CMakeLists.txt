@@ -26,6 +26,8 @@ add_library(${TARGET_NAME} SHARED
     "info.c"
     "log_time.c"
     "log_time.h"
+    "log_wipe.c"
+    "log_wipe.h"
     "message_versions.c"
     "message_versions.h"
 )

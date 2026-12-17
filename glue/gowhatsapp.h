@@ -41,6 +41,8 @@ void gowhatsapp_show_reactions(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_show_deletion(gowhatsapp_message_t *gwamsg);
 // whether messages deleted for everyone are struck out in the chat (else taken out); see edit.c
 gboolean gowhatsapp_keeps_deleted(PurpleAccount *account, const char *chat, gboolean isGroup);
+gboolean wipesDeletedMessages(PurpleAccount *account, PurpleBlistNode *node, gboolean own);
+void setWipesDeletedMessages(PurpleBlistNode *node, gboolean own, gboolean wipe);
 void gowhatsapp_deletions_init(PurplePlugin *plugin);
 void gowhatsapp_deletions_uninit(void);
 
