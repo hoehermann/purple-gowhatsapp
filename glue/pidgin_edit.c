@@ -2530,9 +2530,11 @@ static VersionPart find_version(const LoggedLine *line, gpointer data) {
         // the message's own text: after its header, as logged
         const char *body = strstr(line->html, LOG_HEADER_END);
         body = body != NULL && body < message ? body + strlen(LOG_HEADER_END) : line->html;
-        // a reply's own text, after the quote, from the word joiner that starts it, as edits have it
+        // a reply's own text, after the quote (which links to the message quoted), from the word
+        // joiner that starts it, as edits have it; not a joiner in a message's own text
         const char *joiner = strstr(body, "\xe2\x81\xa0");
-        if (joiner != NULL && joiner < message) {
+        const char *quote = strstr(body, "href=\"gowhatsapp-message://");
+        if (joiner != NULL && joiner < message && quote != NULL && quote < joiner) {
             body = joiner + strlen("\xe2\x81\xa0");
         }
         part.kind = VERSION_PART_MESSAGE;
