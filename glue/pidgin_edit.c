@@ -1251,21 +1251,12 @@ static void set_place(log_place *place, const char *path, gint line) {
 }
 
 // logs by their names, which start with the time they were opened
-// When a log was begun, by its name (2026-11-01.011000-0500EST.html): the instant, its zone counted; 0 if not so named
-static gint64 log_begun(const char *base) {
-    int year, month, day, hour, minute, second, zone_hours, zone_minutes;
-    char sign;
-    if (sscanf(base, "%4d-%2d-%2d.%2d%2d%2d%c%2d%2d", &year, &month, &day, &hour, &minute, &second, &sign, &zone_hours, &zone_minutes) != 9) {
-        return 0;
-    }
-    GTimeZone *zone = g_time_zone_new_offset((sign == '-' ? -1 : 1) * (zone_hours * 3600 + zone_minutes * 60));
-    GDateTime *at = g_date_time_new(zone, year, month, day, hour, minute, second);
-    gint64 when = at != NULL ? g_date_time_to_unix(at) : 0;
-    if (at != NULL) {
-        g_date_time_unref(at);
-    }
-    g_time_zone_unref(zone);
-    return when;
+// When a log was begun, as libpurple reads its name (2026-11-01.011000-0500EST.html): the instant, its zone counted; 0 if not so named
+static time_t log_begun(const char *base) {
+    const char *rest = NULL;
+    long zone = PURPLE_NO_TZ_OFF;
+    time_t when = purple_str_to_time(base, FALSE, NULL, &zone, &rest);
+    return rest != NULL && zone != PURPLE_NO_TZ_OFF ? when : 0;
 }
 
 // Logs in the order they were begun, their zones counted (a clock set back makes names of later ones sort first), then by name
@@ -1275,7 +1266,7 @@ static gint compare_paths(const char *a, const char *b) {
     }
     char *x = g_path_get_basename(a);
     char *y = g_path_get_basename(b);
-    gint64 x_begun = log_begun(x), y_begun = log_begun(y);
+    time_t x_begun = log_begun(x), y_begun = log_begun(y);
     gint result = x_begun != 0 && y_begun != 0 && x_begun != y_begun ? (x_begun > y_begun) - (x_begun < y_begun) : strcmp(x, y);
     g_free(x);
     g_free(y);
