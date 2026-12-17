@@ -1229,13 +1229,32 @@ static void set_place(log_place *place, const char *path, gint line) {
 }
 
 // logs by their names, which start with the time they were opened
+// When a log was begun, by its name (2026-11-01.011000-0500EST.html): the instant, its zone counted; 0 if not so named
+static gint64 log_begun(const char *base) {
+    int year, month, day, hour, minute, second, zone_hours, zone_minutes;
+    char sign;
+    if (sscanf(base, "%4d-%2d-%2d.%2d%2d%2d%c%2d%2d", &year, &month, &day, &hour, &minute, &second, &sign, &zone_hours, &zone_minutes) != 9) {
+        return 0;
+    }
+    GTimeZone *zone = g_time_zone_new_offset((sign == '-' ? -1 : 1) * (zone_hours * 3600 + zone_minutes * 60));
+    GDateTime *at = g_date_time_new(zone, year, month, day, hour, minute, second);
+    gint64 when = at != NULL ? g_date_time_to_unix(at) : 0;
+    if (at != NULL) {
+        g_date_time_unref(at);
+    }
+    g_time_zone_unref(zone);
+    return when;
+}
+
+// Logs in the order they were begun, their zones counted (a clock set back makes names of later ones sort first), then by name
 static gint compare_paths(const char *a, const char *b) {
     if (a == NULL || b == NULL) {
         return a == NULL ? (b == NULL ? 0 : -1) : 1;
     }
     char *x = g_path_get_basename(a);
     char *y = g_path_get_basename(b);
-    gint result = strcmp(x, y);
+    gint64 x_begun = log_begun(x), y_begun = log_begun(y);
+    gint result = x_begun != 0 && y_begun != 0 && x_begun != y_begun ? (x_begun > y_begun) - (x_begun < y_begun) : strcmp(x, y);
     g_free(x);
     g_free(y);
     return result;
@@ -1250,7 +1269,7 @@ static gint by_path(gconstpointer a, gconstpointer b) {
     return compare_paths(*(const char *const *)a, *(const char *const *)b);
 }
 
-// The conversation's logs in HTML, oldest first: by their names, as places in them are compared
+// The conversation's logs in HTML, oldest first: by when they were begun, as places in them are compared
 static GPtrArray *list_logs(PurpleConversation *conv) {
     PurpleLogType type = purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT ? PURPLE_LOG_CHAT : PURPLE_LOG_IM;
     GList *logs = purple_log_get_logs(type, purple_conversation_get_name(conv), purple_conversation_get_account(conv));
