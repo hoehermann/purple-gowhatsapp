@@ -2713,6 +2713,12 @@ static void versions_window_destroyed(GtkWidget *widget, gpointer data) {
     g_free(window);
 }
 
+// By time, those of a time in the order logged (g_ptr_array_sort is stable)
+static gint by_time(gconstpointer a, gconstpointer b) {
+    time_t first = (*(LoggedLine *const *)a)->when, second = (*(LoggedLine *const *)b)->when;
+    return first < second ? -1 : first > second;
+}
+
 static void open_versions_window(PurpleAccount *account, const char *name, const char *id) {
     gboolean is_chat = g_str_has_suffix(name, "@g.us");
     versions_of of = {
@@ -2720,6 +2726,8 @@ static void open_versions_window(PurpleAccount *account, const char *name, const
         g_strconcat(GOWHATSAPP_EDIT_MARKER_START, id, GOWHATSAPP_LOG_MARKER_END, NULL),
     };
     GPtrArray *lines = lines_of_message(account, name, is_chat, id);
+    // a picture accepted late is logged after its caption's edits, with the time it was sent
+    g_ptr_array_sort(lines, by_time);
     GPtrArray *versions = pickMessageVersions(lines, find_version, &of);
     g_ptr_array_free(lines, TRUE);
     g_free(of.message_marker);
