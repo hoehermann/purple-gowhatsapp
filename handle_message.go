@@ -182,6 +182,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 	}
 	isEdit := false
 	edited_id := ""
+	note := "" // HTML after the text: a deleted message's link to its versions
 	{
 		if pm := message.GetProtocolMessage(); pm != nil {
 			if em := pm.GetEditedMessage(); em != nil {
@@ -192,6 +193,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 				// the sender deleted a message for everyone
 				// Type must be checked for presence since REVOKE is the enum's zero value
 				text += fmt.Sprintf("deleted %s.", handler.describe_cached_message(pm.GetKey().GetID()))
+				note = handler.versions_note(info.MessageSource.Chat, pm.GetKey().GetID())
 				// struck out, or taken out, where it stands
 				purple_show_deletion(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, pm.GetKey().GetID())
 				handler.forget_cached_message(pm.GetKey().GetID())
@@ -349,7 +351,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 	if text != "" {
 		text := escape_text(text)
 		// note: info.PushName always denotes the sender (not the chat)
-		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
+		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text+note, &info.ID)
 	}
 	handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
 	// evt.Info still holds the chat and sender as received, before the conversions above

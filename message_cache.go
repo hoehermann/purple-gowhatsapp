@@ -22,6 +22,7 @@ type CachedMessage struct {
 	Source    types.MessageSource // chat and sender as whatsmeow knows them, needed for BuildPollVote
 	Timestamp time.Time
 	Message   waE2E.Message
+	Edited    bool // since it was sent: its deletion's notice leads to its versions
 }
 
 /*

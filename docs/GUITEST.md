@@ -119,7 +119,15 @@ Send the test group a message from Pidgin and edit it twice (E3), changing a wor
 * A message of several lines (Shift+Enter) shows whole in the window, and when its
   conversation is read back from the logs.
 
-Since: the versions of a message could only be found by reading the log.
+Delete the edited message for everyone (D1), and have the second account delete one it edited.
+
+* Each notice "deleted message ..." ends with "(edited)", which opens the same window; so does
+  the notice when the conversation is read back from the logs, and when the chat takes deleted
+  messages out.
+* The notice of a deleted message never edited has no "(edited)".
+
+Since: the versions of a message could only be found by reading the log; a deleted message's,
+once it was taken out, not even so.
 
 ## Reactions
 

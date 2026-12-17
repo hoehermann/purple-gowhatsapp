@@ -632,6 +632,27 @@ func purple_error(account *PurpleAccount, message string, fatal bool) {
 }
 
 /*
+ * The note an edited message's deletion notice ends with, leading to its versions, as HTML: in
+ * Pidgin only, which opens them; "" for a message not known to be edited.
+ */
+func (handler *Handler) versions_note(chat types.JID, id types.MessageID) string {
+	cached_message := handler.lookup_cached_message_by_id(id)
+	if cached_message == nil || !cached_message.Edited || C.gowhatsapp_account_exists(handler.account) != 1 {
+		return ""
+	}
+	c_chat := C.CString(chat.ToNonAD().String())
+	defer C.free(unsafe.Pointer(c_chat))
+	c_id := C.CString(id)
+	defer C.free(unsafe.Pointer(c_id))
+	note := C.gowhatsapp_versions_note(handler.account, c_chat, c_id)
+	if note == nil {
+		return ""
+	}
+	defer C.g_free(C.gpointer(note))
+	return C.GoString(note)
+}
+
+/*
  * Get int from the purple account's settings.
  */
 func purple_get_int(account *PurpleAccount, key *C.char, default_value int) int {

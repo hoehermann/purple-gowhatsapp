@@ -417,16 +417,35 @@ char *gowhatsapp_mark_changes(const char *previous_html, const char *html, const
 
 #define VERSIONS_LINK_SCHEME "gowhatsapp-versions://"
 
+// whether Pidgin opens links to versions: set once the plug-in is loaded
+static gboolean versions_links = FALSE;
+
 // gowhatsapp-versions://account/chat/id, each part escaped
-static char *versions_link(PurpleConversation *conv, const char *id) {
-    char *account = g_uri_escape_string(purple_account_get_username(purple_conversation_get_account(conv)), NULL, FALSE);
-    char *chat = g_uri_escape_string(purple_conversation_get_name(conv), NULL, FALSE);
+static char *versions_link(PurpleAccount *account, const char *chat, const char *id) {
+    char *username = g_uri_escape_string(purple_account_get_username(account), NULL, FALSE);
+    char *name = g_uri_escape_string(chat, NULL, FALSE);
     char *message = g_uri_escape_string(id, NULL, FALSE);
-    char *link = g_strdup_printf(VERSIONS_LINK_SCHEME "%s/%s/%s", account, chat, message);
+    char *link = g_strdup_printf(VERSIONS_LINK_SCHEME "%s/%s/%s", username, name, message);
     g_free(message);
-    g_free(chat);
-    g_free(account);
+    g_free(name);
+    g_free(username);
     return link;
+}
+
+// " (edited)", opening the message's versions, as the log has them
+static char *edit_note(PurpleAccount *account, const char *chat, const char *id) {
+    char *link = versions_link(account, chat, id);
+    char *note = g_strdup_printf(" <font size=\"2\"><i><a href=\"%s\">(edited)</a></i></font>", link);
+    g_free(link);
+    return note;
+}
+
+/*
+ * The note an edited message's deletion notice ends with, as the message did, so that its versions
+ * can still be opened, from the notice and from the log later; NULL where Pidgin cannot open them
+ */
+char *gowhatsapp_versions_note(PurpleAccount *account, const char *chat, const char *id) {
+    return versions_links ? edit_note(account, chat, id) : NULL;
 }
 
 gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, const char *html) {
@@ -451,10 +470,9 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
     char *removed_color = tint_background((GtkWidget *)(imhtml), 0xFFFF, 0, 0);
     char *added_color = tint_background((GtkWidget *)(imhtml), 0, 0xC0C0, 0);
     char *marked = mark_changes(previous, html, removed_color, added_color);
-    // which opens the message's versions, as the log has them
-    char *link = versions_link(conv, id);
-    char *written = g_strdup_printf("%s <font size=\"2\"><i><a href=\"%s\">(edited)</a></i></font>", marked, link);
-    g_free(link);
+    char *note = edit_note(purple_conversation_get_account(conv), purple_conversation_get_name(conv), id);
+    char *written = g_strconcat(marked, note, NULL);
+    g_free(note);
     g_object_set_data_full(G_OBJECT(buffer), key, g_strdup(html), g_free);
     p_gtk_imhtml_delete(imhtml, &body, &end);
     // right gravity: after what is written
@@ -2501,7 +2519,6 @@ static void close_info_windows(void) {
  */
 static gboolean (*p_gtk_imhtml_class_register_protocol)(const char *name, gboolean (*activate)(GtkIMHtml *imhtml, GtkIMHtmlLink *link), gboolean (*context_menu)(GtkIMHtml *imhtml, GtkIMHtmlLink *link, GtkWidget *menu));
 static const char *(*p_gtk_imhtml_link_get_url)(GtkIMHtmlLink *link);
-static gboolean versions_links = FALSE;
 static GHashTable *versions_windows = NULL; // of versions_window, by account, chat and message
 
 typedef struct {
@@ -2837,6 +2854,10 @@ void gowhatsapp_pidgin_edit_uninit(void) {
 
 char *gowhatsapp_mark_changes(const char *previous_html, const char *html, const char *removed_color, const char *added_color) {
     return g_strdup(html);
+}
+
+char *gowhatsapp_versions_note(PurpleAccount *account, const char *chat, const char *id) {
+    return NULL;
 }
 
 void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
