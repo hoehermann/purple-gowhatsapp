@@ -1997,16 +1997,29 @@ gboolean gowhatsapp_pidgin_history_available(void) {
     return ui_available;
 }
 
-// Whether a log holds one document only, as written by one PurpleLog: libpurple appends to a file of the same name, begun the same second
-static gboolean only_document(const char *path) {
+/*
+ * An answer's log taken back: deleted, or, where libpurple appended it to a log of the same name
+ * (begun the same second), cut back to the documents before it, each begun with its own header
+ */
+static void take_back_log(const char *path) {
     char *content = NULL;
-    if (!g_file_get_contents(path, &content, NULL, NULL)) {
-        return FALSE;
+    gsize length = 0;
+    if (!g_file_get_contents(path, &content, &length, NULL)) {
+        return;
     }
     const char *first = strstr(content, "<html>");
-    gboolean one = first != NULL && strstr(first + 1, "<html>") == NULL;
+    const char *last = first;
+    for (const char *at = first; at != NULL; at = strstr(at + 1, "<html>")) {
+        last = at;
+    }
+    if (first == NULL) {
+        // not a log as libpurple writes one: left be
+    } else if (last == first) {
+        g_unlink(path);
+    } else if (!g_file_set_contents(path, content, last - content, NULL)) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Could not take a cut-off answer of the phone out of %s.\n", path);
+    }
     g_free(content);
-    return one;
 }
 
 static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
@@ -2016,7 +2029,7 @@ static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
 /*
  * The answers of the phone an account was getting as its connection closed: their ends will not
  * come (the bridge drops what comes for no connection), and an answer after connecting anew
- * decides for itself whether it is kept. An answer written in part is taken back, its log deleted:
+ * decides for itself whether it is kept. An answer written in part is taken back from its log:
  * its oldest messages, kept, would be where the next request starts, and the rest of it, newer,
  * would never be asked for again.
  */
@@ -2042,9 +2055,9 @@ void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
         if (g_str_has_prefix(key, prefix)) {
             char *path = g_strdup(phone_log_path(log));
             g_hash_table_iter_remove(&iter); // closes the log
-            if (path != NULL && only_document(path)) {
-                purple_debug_info(GOWHATSAPP_NAME, "The phone's answer was cut off; its log %s is deleted, to be asked for again.\n", path);
-                g_unlink(path);
+            if (path != NULL) {
+                purple_debug_info(GOWHATSAPP_NAME, "The phone's answer was cut off; it is taken out of %s, to be asked for again.\n", path);
+                take_back_log(path);
             }
             g_free(path);
         }
