@@ -39,6 +39,12 @@ static void (*p_gtk_text_view_get_iter_at_position)(GtkTextView *text_view, GtkT
 static void (*p_gtk_widget_get_pointer)(GtkWidget *widget, gint *x, gint *y);
 static void (*p_gtk_widget_modify_base)(GtkWidget *widget, GtkStateType state, const GdkColor *color);
 static void (*p_gtk_widget_grab_focus)(GtkWidget *widget);
+static GList *(*p_gtk_window_list_toplevels)(void);
+static const gchar *(*p_gtk_window_get_role)(GtkWindow *window);
+static const gchar *(*p_gtk_window_get_title)(GtkWindow *window);
+static GtkWidget *(*p_gtk_dialog_get_action_area)(GtkDialog *dialog);
+static GList *(*p_gtk_container_get_children)(GtkContainer *container);
+static void (*p_gtk_widget_grab_default)(GtkWidget *widget);
 static void (*p_gtk_widget_show_all)(GtkWidget *widget);
 static GtkWidget *(*p_gtk_separator_menu_item_new)(void);
 static GtkWidget *(*p_gtk_menu_item_new_with_mnemonic)(const gchar *label);
@@ -67,6 +73,7 @@ static gchar *(*p_gtk_imhtml_get_markup)(GtkIMHtml *imhtml);
 #define LOOK_UP(module, name) g_module_symbol(module, #name, (gpointer *)&p_##name)
 
 static gboolean ui_available = FALSE;
+static gboolean cancel_by_default = FALSE; // a dialog of fields can be given Cancel as its default
 static guint connect_source = 0;
 static guint popup_signal = 0;
 static gulong popup_hook = 0;
@@ -734,13 +741,17 @@ static void edit_request_free_later(gpointer data) {
 }
 
 /*
- * Asked first, as it cannot be undone. The request is freed by whichever button is picked; a
- * dialog closed by its window, which calls neither, keeps its few bytes.
+ * Asked first, as it cannot be undone, and whether it is wiped from the logs too. The request is
+ * freed by whichever button is picked; a dialog closed by its window, which calls neither, keeps
+ * its few bytes.
  */
-static void deletion_confirmed(gpointer data, int action) {
+#define DELETE_TITLE "Delete Message"
+#define WIPE_FIELD "wipe"
+
+static void deletion_confirmed(gpointer data, PurpleRequestFields *fields) {
     edit_request *request = data;
     if (g_list_find(purple_get_conversations(), request->conv) != NULL) {
-        char *command = g_strdup_printf("?delete %s", request->id);
+        char *command = g_strdup_printf("?delete %s %s", request->id, purple_request_fields_get_bool(fields, WIPE_FIELD) ? "wipe" : "keep");
         purple_debug_info(GOWHATSAPP_NAME, "Deleting message %s.\n", request->id);
         gowhatsapp_go_send_message(purple_conversation_get_account(request->conv), (char *)chat_of(request->conv), command, purple_conversation_get_type(request->conv) == PURPLE_CONV_TYPE_CHAT);
         g_free(command);
@@ -748,8 +759,34 @@ static void deletion_confirmed(gpointer data, int action) {
     edit_request_free_later(request);
 }
 
-static void deletion_cancelled(gpointer data, int action) {
+static void deletion_cancelled(gpointer data, PurpleRequestFields *fields) {
     edit_request_free_later(data);
+}
+
+/*
+ * Cancel the default of the dialog just opened, with this title, as of Pidgin's question asked
+ * with buttons: in a dialog of fields, OK is. Pidgin puts Cancel before OK.
+ */
+static void default_to_cancel(const char *title) {
+    if (!cancel_by_default) {
+        return;
+    }
+    GList *windows = p_gtk_window_list_toplevels();
+    GtkWindow *dialog = NULL;
+    for (GList *w = windows; w != NULL; w = w->next) {
+        if (purple_strequal(p_gtk_window_get_role(w->data), "multifield") && purple_strequal(p_gtk_window_get_title(w->data), title)) {
+            // the newest, of those alike
+            dialog = w->data;
+        }
+    }
+    g_list_free(windows);
+    GtkWidget *actions = dialog != NULL ? p_gtk_dialog_get_action_area((GtkDialog *)(dialog)) : NULL;
+    GList *buttons = actions != NULL ? p_gtk_container_get_children((GtkContainer *)(actions)) : NULL;
+    if (buttons != NULL) {
+        p_gtk_widget_grab_default(buttons->data);
+        p_gtk_widget_grab_focus(buttons->data);
+    }
+    g_list_free(buttons);
 }
 
 static void delete_chosen(GtkWidget *item, gpointer data) {
@@ -761,13 +798,22 @@ static void delete_chosen(GtkWidget *item, gpointer data) {
     edit_request *request = g_new0(edit_request, 1);
     request->conv = chosen->conv;
     request->id = g_strdup(chosen->id);
-    void *handle = purple_request_action(chosen->conv, "Delete Message", "Delete the message for everyone?",
-        "It is taken out of the chat on every member's device.", 1,
-        purple_conversation_get_account(chosen->conv), NULL, chosen->conv, request, 2,
-        "_Delete", PURPLE_CALLBACK(deletion_confirmed), "_Cancel", PURPLE_CALLBACK(deletion_cancelled));
+    PurpleAccount *account = purple_conversation_get_account(chosen->conv);
+    PurpleRequestFields *fields = purple_request_fields_new();
+    PurpleRequestFieldGroup *group = purple_request_field_group_new(NULL);
+    purple_request_fields_add_group(fields, group);
+    // as set for the chat, the message being ours
+    gboolean wipe = gowhatsapp_wipes_deleted(account, chat_of(chosen->conv), purple_conversation_get_type(chosen->conv) == PURPLE_CONV_TYPE_CHAT, TRUE);
+    purple_request_field_group_add_field(group, purple_request_field_bool_new(WIPE_FIELD, "Wipe it from the log too", wipe));
+    void *handle = purple_request_fields(chosen->conv, DELETE_TITLE, "Delete the message for everyone?",
+        "It is taken out of the chat on every member's device.", fields,
+        "_Delete", G_CALLBACK(deletion_confirmed), "_Cancel", G_CALLBACK(deletion_cancelled),
+        account, NULL, chosen->conv, request);
     if (handle == NULL) {
         edit_request_free_later(request);
+        return;
     }
+    default_to_cancel(DELETE_TITLE);
 }
 
 
@@ -2843,6 +2889,13 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_text_buffer_get_line_count) &&
         LOOK_UP(self, gtk_text_buffer_get_iter_at_line) &&
         LOOK_UP(self, gtk_text_view_scroll_to_mark);
+    cancel_by_default = ui_available &&
+        LOOK_UP(self, gtk_window_list_toplevels) &&
+        LOOK_UP(self, gtk_window_get_role) &&
+        LOOK_UP(self, gtk_window_get_title) &&
+        LOOK_UP(self, gtk_dialog_get_action_area) &&
+        LOOK_UP(self, gtk_container_get_children) &&
+        LOOK_UP(self, gtk_widget_grab_default);
     info_windows_available = ui_available &&
         LOOK_UP(self, gtk_window_new) &&
         LOOK_UP(self, gtk_notebook_new) &&
@@ -2893,6 +2946,7 @@ void gowhatsapp_pidgin_edit_uninit(void) {
     }
     info_windows_available = FALSE;
     ui_available = FALSE;
+    cancel_by_default = FALSE;
 }
 
 #else

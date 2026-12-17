@@ -36,14 +36,14 @@ func (handler *Handler) wipes_deleted(chat types.JID, isGroup bool, own bool) bo
 
 /*
  * Shows that a message was deleted for everyone, where Pidgin's window shows it, and wipes it if so
- * set. Whether it was wiped, and so its notice is to tell nothing of it.
+ * set, or chosen. Whether it was wiped, and so its notice is to tell nothing of it.
  */
-func (handler *Handler) show_deletion(chat types.JID, isGroup bool, own bool, id types.MessageID) bool {
+func (handler *Handler) show_deletion(chat types.JID, isGroup bool, own bool, id types.MessageID, choice wipe_choice) bool {
 	var sent time.Time
 	if cached_message := handler.lookup_cached_message_by_id(id); cached_message != nil {
 		sent = cached_message.Timestamp
 	}
-	wipe := handler.wipes_deleted(chat, isGroup, own)
+	wipe := choice == wipe_it || (choice == wipe_as_set && handler.wipes_deleted(chat, isGroup, own))
 	purple_show_deletion(handler.account, chat.ToNonAD().String(), isGroup, id, wipe, sent)
 	if wipe && own {
 		handler.delete_from_phone(chat, id, sent)

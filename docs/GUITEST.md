@@ -215,7 +215,8 @@ of that account, or `?delete <a word of it>` from its client).
 
 Send the test group a message from Pidgin, right-click it, and pick "Delete Message...".
 
-* A dialog asks first; "Cancel" leaves it as it was.
+* A dialog asks first, with "Wipe it from the log too" ticked as set for the chat (D4), and
+  "Cancel" as its default: Enter leaves the message as it was, as does "Cancel".
 * "Delete" takes it off every member's device; in Pidgin it shows "(deleted)" in its place (or is
   taken out), as wiped (D4), and a notice says we deleted a message. Log: `Deleting message <id>`.
 * A message of someone else's has no "Delete Message..." in its menu.
@@ -257,6 +258,10 @@ Have the second account send and delete a message: with "Wipe others' deleted me
 Deleted Messages from the Log", and repeat: now it is wiped (not from anyone's phone), and the menu
 offers "Keep Others' Deleted Messages in the Log". "Keep My Deleted Messages in the Log" likewise
 leaves our own as in D2 before.
+
+Untick "Wipe it from the log too" in the dialog of D2: that message stays in the log, struck out,
+while the chat still wipes the next one. Ticked where the chat keeps them, it is wiped. Typed,
+`?delete <ID> keep` and `?delete <ID> wipe` choose likewise.
 
 Since: a deleted message stayed in the logs, with its pictures, and on the phone.
 
