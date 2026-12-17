@@ -41,7 +41,6 @@ static void (*p_gtk_widget_modify_base)(GtkWidget *widget, GtkStateType state, c
 static void (*p_gtk_widget_grab_focus)(GtkWidget *widget);
 static GList *(*p_gtk_window_list_toplevels)(void);
 static const gchar *(*p_gtk_window_get_role)(GtkWindow *window);
-static const gchar *(*p_gtk_window_get_title)(GtkWindow *window);
 static GtkWidget *(*p_gtk_dialog_get_action_area)(GtkDialog *dialog);
 static GList *(*p_gtk_container_get_children)(GtkContainer *container);
 static void (*p_gtk_widget_grab_default)(GtkWidget *widget);
@@ -501,6 +500,25 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
 // in place of a message wiped from the logs
 #define WIPED_HTML "<font size=\"2\"><i>(deleted)</i></font>"
 
+// Whether another message starts between the two places
+static gboolean other_message_between(GtkTextBuffer *buffer, const GtkTextIter *from, const GtkTextIter *to, const char *id) {
+    char *own_start = g_strconcat(MARK_START, id, NULL);
+    char *own_first = g_strconcat(MARK_FIRST, id, NULL);
+    gboolean found = FALSE;
+    for (GtkTextIter iter = *from; !found && p_gtk_text_iter_compare(&iter, to) < 0; p_gtk_text_iter_forward_char(&iter)) {
+        GSList *marks = p_gtk_text_iter_get_marks(&iter);
+        for (GSList *m = marks; m != NULL && !found; m = m->next) {
+            const char *name = p_gtk_text_mark_get_name(m->data);
+            found = name != NULL && (g_str_has_prefix(name, MARK_START) || g_str_has_prefix(name, MARK_FIRST)) &&
+                !purple_strequal(name, own_start) && !purple_strequal(name, own_first);
+        }
+        g_slist_free(marks);
+    }
+    g_free(own_first);
+    g_free(own_start);
+    return found;
+}
+
 void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
     GtkIMHtml *imhtml = get_imhtml(conv);
     GtkTextBuffer *buffer = imhtml != NULL ? imhtml->text_buffer : NULL;
@@ -508,6 +526,20 @@ void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
     GtkTextMark *end_mark = buffer != NULL ? get_mark(buffer, MARK_END, id) : NULL;
     if (body_mark == NULL || end_mark == NULL) {
         return;
+    }
+    // its parts before the last (a picture before its caption), each on lines of its own, taken out
+    // with them, if nothing else came between: the last part's sender and time stand for them all
+    GtkTextMark *first_mark = get_mark(buffer, MARK_FIRST, id);
+    GtkTextMark *start_mark = get_mark(buffer, MARK_START, id);
+    if (first_mark != NULL && start_mark != NULL) {
+        GtkTextIter first, start;
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &first, first_mark);
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+        if (p_gtk_text_iter_compare(&first, &start) < 0 && !other_message_between(buffer, &first, &start, id)) {
+            p_gtk_imhtml_delete(imhtml, &first, &start);
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+            p_gtk_text_buffer_move_mark(buffer, first_mark, &start);
+        }
     }
     GtkTextIter body, end;
     p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
@@ -764,18 +796,19 @@ static void deletion_cancelled(gpointer data, PurpleRequestFields *fields) {
 }
 
 /*
- * Cancel the default of the dialog just opened, with this title, as of Pidgin's question asked
- * with buttons: in a dialog of fields, OK is. Pidgin puts Cancel before OK.
+ * Cancel the default of the dialog of fields just opened, the newest, as of Pidgin's question asked
+ * with buttons: in a dialog of fields, OK is. Pidgin puts Cancel before OK. Not by its title,
+ * which on Windows is Pidgin's own.
  */
-static void default_to_cancel(const char *title) {
+static void default_to_cancel(void) {
     if (!cancel_by_default) {
         return;
     }
     GList *windows = p_gtk_window_list_toplevels();
     GtkWindow *dialog = NULL;
     for (GList *w = windows; w != NULL; w = w->next) {
-        if (purple_strequal(p_gtk_window_get_role(w->data), "multifield") && purple_strequal(p_gtk_window_get_title(w->data), title)) {
-            // the newest, of those alike
+        if (purple_strequal(p_gtk_window_get_role(w->data), "multifield")) {
+            // the newest, listed last
             dialog = w->data;
         }
     }
@@ -813,7 +846,7 @@ static void delete_chosen(GtkWidget *item, gpointer data) {
         edit_request_free_later(request);
         return;
     }
-    default_to_cancel(DELETE_TITLE);
+    default_to_cancel();
 }
 
 
@@ -2900,7 +2933,6 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
     cancel_by_default = ui_available &&
         LOOK_UP(self, gtk_window_list_toplevels) &&
         LOOK_UP(self, gtk_window_get_role) &&
-        LOOK_UP(self, gtk_window_get_title) &&
         LOOK_UP(self, gtk_dialog_get_action_area) &&
         LOOK_UP(self, gtk_container_get_children) &&
         LOOK_UP(self, gtk_widget_grab_default);

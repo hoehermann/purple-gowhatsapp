@@ -478,14 +478,15 @@ func purple_show_deletion(account *PurpleAccount, remoteJid string, isGroup bool
 	if !sent.IsZero() {
 		timestamp = sent.Unix()
 	}
+	// not as its timestamp, which, zero, becomes the time it is shown
 	cmessage := C.struct_gowhatsapp_message{
-		account:   account,
-		msgtype:   C.char(C.gowhatsapp_message_type_deletion),
-		subtype:   bool_to_Cchar(wipe),
-		timestamp: C.time_t(timestamp),
-		remoteJid: C.CString(remoteJid),
-		messageId: C.CString(id),
-		isGroup:   bool_to_Cchar(isGroup),
+		account:            account,
+		msgtype:            C.char(C.gowhatsapp_message_type_deletion),
+		subtype:            bool_to_Cchar(wipe),
+		original_timestamp: C.time_t(timestamp),
+		remoteJid:          C.CString(remoteJid),
+		messageId:          C.CString(id),
+		isGroup:            bool_to_Cchar(isGroup),
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }

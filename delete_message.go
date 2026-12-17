@@ -75,6 +75,7 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
 	}
 	// taken from the cache before the send, which another deletion coming meanwhile may rearrange
 	id := cached_message.ID
+	sent := cached_message.Timestamp
 	described := handler.describe_cached_message(id)
 	note := handler.versions_note(recipient, id)
 	_, err := handler.client.SendMessage(context.TODO(), recipient, handler.client.BuildRevoke(recipient, types.EmptyJID, id))
@@ -82,7 +83,7 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
 		return fail(err.Error())
 	}
 	// this device gets no echo of what it sends: told as a deletion received is
-	if handler.show_deletion(recipient, isGroup, true, id, choice) {
+	if handler.show_deletion(recipient, isGroup, true, id, sent, choice) {
 		described, note = "a message", ""
 	}
 	purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, time.Now(), escape_text("deleted "+described+".")+note, nil)

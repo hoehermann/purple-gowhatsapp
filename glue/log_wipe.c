@@ -12,6 +12,10 @@
 #include <unistd.h>
 #endif
 
+#ifndef O_BINARY
+#define O_BINARY 0 // POSIX has no text mode
+#endif
+
 #define HEADER_END "</b></span> "
 
 // The text from start to end, if found in it
@@ -126,15 +130,15 @@ gboolean blankLoggedMessage(char *content, gsize length, const char *messageId, 
     return blanked;
 }
 
-// A picture of the log's folder, unless another log there still shows it
+// A picture of the log's folder, unless another log there still shows it, or may: kept if one could not be read
 static void delete_logged_picture(const char *directory, const char *name) {
     if (name[0] == '\0' || strchr(name, '/') != NULL || strchr(name, '\\') != NULL) {
         return;
     }
     char *single = g_strdup_printf("src='%s'", name);
     char *double_quoted = g_strdup_printf("src=\"%s\"", name);
-    gboolean used = FALSE;
     GDir *dir = g_dir_open(directory, 0, NULL);
+    gboolean used = dir == NULL;
     for (const char *entry; !used && dir != NULL && (entry = g_dir_read_name(dir)) != NULL;) {
         if (!g_str_has_suffix(entry, ".html")) {
             continue;
@@ -143,6 +147,8 @@ static void delete_logged_picture(const char *directory, const char *name) {
         char *text = NULL;
         if (g_file_get_contents(path, &text, NULL, NULL)) {
             used = strstr(text, single) != NULL || strstr(text, double_quoted) != NULL;
+        } else {
+            used = TRUE;
         }
         g_free(text);
         g_free(path);
@@ -161,7 +167,8 @@ static void delete_logged_picture(const char *directory, const char *name) {
 
 // The text written over the file from its start, its size as it was: what Pidgin appended meanwhile stays
 static gboolean write_in_place(const char *path, const char *content, gsize length) {
-    int fd = g_open(path, O_WRONLY, 0);
+    // binary: in Windows' text mode, each line break written would grow by a byte
+    int fd = g_open(path, O_WRONLY | O_BINARY, 0);
     if (fd < 0) {
         return FALSE;
     }

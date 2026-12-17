@@ -50,7 +50,7 @@ void gowhatsapp_show_reactions(gowhatsapp_message_t *gwamsg) {
 /*
  * A message was deleted for everyone: Pidgin's window strikes it out, or takes it out, as set for
  * the account. The notice of the deletion is a message of its own. Wiped (subtype), it is blanked
- * in the logs, from when it was sent (timestamp, 0 if not known) on, and in the window.
+ * in the logs, from when it was sent (original_timestamp, 0 if not known) on, and in the window.
  */
 void gowhatsapp_show_deletion(gowhatsapp_message_t *gwamsg) {
     PurpleConversationType type = gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM;
@@ -66,7 +66,7 @@ void gowhatsapp_show_deletion(gowhatsapp_message_t *gwamsg) {
     }
     if (wipe) {
         // a minute before, as the log may have been begun by the clock of another
-        wipeLoggedMessage(gwamsg->account, type, conv != NULL ? purple_conversation_get_name(conv) : gwamsg->remoteJid, gwamsg->timestamp > 60 ? gwamsg->timestamp - 60 : 0, gwamsg->messageId);
+        wipeLoggedMessage(gwamsg->account, type, conv != NULL ? purple_conversation_get_name(conv) : gwamsg->remoteJid, gwamsg->original_timestamp > 60 ? gwamsg->original_timestamp - 60 : 0, gwamsg->messageId);
     }
 }
 
