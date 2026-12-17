@@ -338,11 +338,6 @@ static char *mark_changes(const char *previous, const char *html, const char *re
 #undef AT
         g_free(common);
         GString *out = g_string_new(NULL);
-        if (new_count == 0) {
-            char *escaped = g_markup_escape_text(removed[0]->str, -1);
-            g_string_append_printf(out, "<font back=\"%s\">%s</font> ", removed_color, escaped);
-            g_free(escaped);
-        }
         // removed words go outside the formatting of the words around them: before the tags opening
         // the next word, after those closing the previous one
         gsize outside = 0;
@@ -375,6 +370,11 @@ static char *mark_changes(const char *previous, const char *html, const char *re
             char *put_back = g_strdup_printf("%s<font back=\"%s\">%s</font>", outside > 0 && is_space(out->str[outside - 1]) ? "" : " ", removed_color, escaped);
             g_string_insert(out, outside, put_back);
             g_free(put_back);
+            g_free(escaped);
+        } else if (new_count == 0 && removed[0]->len > 0) {
+            // no words left, as of a caption removed: they go after what is, its pictures, as it did
+            char *escaped = g_markup_escape_text(removed[0]->str, -1);
+            g_string_append_printf(out, "%s<font back=\"%s\">%s</font>", out->len == 0 || is_space(out->str[out->len - 1]) ? "" : " ", removed_color, escaped);
             g_free(escaped);
         }
         for (gsize i = 0; i <= new_count; i++) {

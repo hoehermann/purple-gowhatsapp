@@ -86,6 +86,20 @@ GPtrArray *pickMessageVersions(GPtrArray *lines, VersionFinder find, gpointer da
         MessageVersion *version = g_new0(MessageVersion, 1);
         version->when = line->when;
         version->html = g_strndup(line->html + part.start, end > part.start ? end - part.start : 0);
+        // as a picture may go on a line of its own after the sender's name, which the window has not
+        gsize breaks = 0;
+        for (;;) {
+            if (version->html[breaks] == '\n') {
+                breaks++;
+            } else if (g_ascii_strncasecmp(version->html + breaks, "<br>", 4) == 0) {
+                breaks += 4;
+            } else if (g_ascii_strncasecmp(version->html + breaks, "<br/>", 5) == 0) {
+                breaks += 5;
+            } else {
+                break;
+            }
+        }
+        memmove(version->html, version->html + breaks, strlen(version->html + breaks) + 1);
         version->imageIds = line->imageIds;
         line->imageIds = NULL;
         version->edit = part.kind == VERSION_PART_EDIT || part.kind == VERSION_PART_CAPTION_EDIT || editFollows || versions->len > 0;
