@@ -1997,6 +1997,18 @@ gboolean gowhatsapp_pidgin_history_available(void) {
     return ui_available;
 }
 
+// Whether a log holds one document only, as written by one PurpleLog: libpurple appends to a file of the same name, begun the same second
+static gboolean only_document(const char *path) {
+    char *content = NULL;
+    if (!g_file_get_contents(path, &content, NULL, NULL)) {
+        return FALSE;
+    }
+    const char *first = strstr(content, "<html>");
+    gboolean one = first != NULL && strstr(first + 1, "<html>") == NULL;
+    g_free(content);
+    return one;
+}
+
 static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
     return g_str_has_prefix(key, prefix);
 }
@@ -2004,7 +2016,9 @@ static gboolean of_account(gpointer key, gpointer value, gpointer prefix) {
 /*
  * The answers of the phone an account was getting as its connection closed: their ends will not
  * come (the bridge drops what comes for no connection), and an answer after connecting anew
- * decides for itself whether it is kept
+ * decides for itself whether it is kept. An answer written in part is taken back, its log deleted:
+ * its oldest messages, kept, would be where the next request starts, and the rest of it, newer,
+ * would never be asked for again.
  */
 void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
     // its open conversations no longer wait for those answers: asked again when scrolled back
@@ -2021,7 +2035,20 @@ void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
         return;
     }
     char *prefix = g_strdup_printf("%s\t", purple_account_get_username(account));
-    g_hash_table_foreach_remove(phone_logs, of_account, prefix); // closes the logs
+    GHashTableIter iter;
+    gpointer key, log;
+    g_hash_table_iter_init(&iter, phone_logs);
+    while (g_hash_table_iter_next(&iter, &key, &log)) {
+        if (g_str_has_prefix(key, prefix)) {
+            char *path = g_strdup(phone_log_path(log));
+            g_hash_table_iter_remove(&iter); // closes the log
+            if (path != NULL && only_document(path)) {
+                purple_debug_info(GOWHATSAPP_NAME, "The phone's answer was cut off; its log %s is deleted, to be asked for again.\n", path);
+                g_unlink(path);
+            }
+            g_free(path);
+        }
+    }
     g_hash_table_foreach_remove(phone_skipped, of_account, prefix);
     g_free(prefix);
 }
