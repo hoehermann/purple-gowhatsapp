@@ -95,11 +95,16 @@ static gboolean logged_clock(const char *start, const char *end, int *h, int *m,
 
 time_t gowhatsapp_logged_time(const char *path, const char *line) {
     char *base = g_path_get_basename(path);
-    int year, month, day, hour, minute, second, zone_hours, zone_minutes;
-    char sign;
     time_t when = 0;
-    if (sscanf(base, "%4d-%2d-%2d.%2d%2d%2d%c%2d%2d", &year, &month, &day, &hour, &minute, &second, &sign, &zone_hours, &zone_minutes) == 9) {
-        GTimeZone *zone = g_time_zone_new_offset((sign == '-' ? -1 : 1) * (zone_hours * 3600 + zone_minutes * 60));
+    // the log's begun, as libpurple reads its name (2026-11-01.011000-0500EST.html), the zone's offset with it
+    struct tm begun;
+    long offset = PURPLE_NO_TZ_OFF;
+    const char *rest = NULL;
+    purple_str_to_time(base, FALSE, &begun, &offset, &rest);
+    if (rest != NULL && offset != PURPLE_NO_TZ_OFF) {
+        int year = begun.tm_year + 1900, month = begun.tm_mon + 1, day = begun.tm_mday;
+        int hour = begun.tm_hour, minute = begun.tm_min, second = begun.tm_sec;
+        GTimeZone *zone = g_time_zone_new_offset(offset);
         const char *time_start = strstr(line, LOG_TIME_START);
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         int h = hour, m = minute, s = second;
