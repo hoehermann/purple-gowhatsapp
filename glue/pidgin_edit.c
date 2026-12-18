@@ -527,6 +527,17 @@ void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
     if (body_mark == NULL || end_mark == NULL) {
         return;
     }
+    // nor compared with, if edited
+    char *key = g_strconcat(EDITED_KEY, id, NULL);
+    g_object_set_data(G_OBJECT(buffer), key, NULL);
+    g_free(key);
+    GtkTextIter body, end;
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
+    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, end_mark);
+    if (p_gtk_text_iter_compare(&body, &end) >= 0) {
+        // trimmed away: nothing shown to blank
+        return;
+    }
     // its parts before the last (a picture before its caption), each on lines of its own, taken out
     // with them, if nothing else came between: the last part's sender and time stand for them all
     GtkTextMark *first_mark = get_mark(buffer, MARK_FIRST, id);
@@ -541,7 +552,6 @@ void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
             p_gtk_text_buffer_move_mark(buffer, first_mark, &start);
         }
     }
-    GtkTextIter body, end;
     p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
     p_gtk_text_buffer_get_iter_at_mark(buffer, &end, end_mark);
     // right gravity: after what is written
@@ -552,10 +562,6 @@ void gowhatsapp_pidgin_blank_message(PurpleConversation *conv, const char *id) {
     p_gtk_text_buffer_get_iter_at_mark(buffer, &end, after);
     p_gtk_text_buffer_move_mark(buffer, end_mark, &end);
     p_gtk_text_buffer_delete_mark(buffer, after);
-    // nor compared with, if edited
-    char *key = g_strconcat(EDITED_KEY, id, NULL);
-    g_object_set_data(G_OBJECT(buffer), key, NULL);
-    g_free(key);
 }
 
 /*
