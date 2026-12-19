@@ -38,43 +38,9 @@
     * `xfer`: treat as file download
     * `both`: do both (default)
 
-  Note: Attachment download behaviour is influenced by the `attachment-path-template` setting.
-
 * `group-is-file-origin` bool  
   It set to true (default), when a file is posted into a group chat, that chat will be the origin of the file. If set to false, the file will originate from the group chat *participant*. At time of writing, Bitlbee wants this to be false.  
   Note: File transfers for group chats are supported since libpurple 2.14.0.
-
-* `attachment-path-template` string  
-  This is a template for specifying a path to a local file-name. Setting this to a non-empty value will enable the automated downloader which stores attachments immediately, completely bypassing libpurple's file transfer mechanism. This can be useful for message bridges with limited resources. Also it can help with maintaining the order of messages. Sub-directories will be created as needed. Profile pictures will be stored in the contact's directory.
-
-  Default value is the empty string.
-
-  The template is passed through `strftime` and accepts time and date format parameters such as `%Y-%m-%d_%H:%M:%S`. The result may not be longer than 128 bytes! Then the replacements are done:
-
-	* `$home`: User directory (same as `~`).
-	* `$purple`: Purple configuration directory (usually `~/.purple`).
-	* `$direction`: Whether this attachment was "received" (sent by a contact) or "sent" (other device on the own account).
-	* `$remote`: The ID of the contact or group chat this attachment has been posted to.
-	* `$sender`: The ID of the contact who posted this attachment to the group chat. Empty if not posted in a group chat.
-	* `$name`: The human readable name of the contact who sent the attachment. Local alias supplied by the buddy list takes precedence over the name supplied by the server.
-	* `$title`: The human readable title of the group chat what was posted to. Local alias supplied by the buddy list takes precedence over the title supplied by the server.
-	* `$messageid`: The ID of the message.
-	* `$hash`: The file's SHA256 (useful for avoiding clashes and for de-duplication, not set for profile pictures).
-	* `$filename`: The sender-supplied file-name (only for Document messages and profile pictures, otherwise empty). Does not contain the extension.
-	* `$extension`: A file-name extension fitting the mime-type. Includes the dot.
-
-  Example: `/var/run/purple/$remote/$filename$hash$extension`
-
-  There is no shell expansion (`~` will not become the home directory). Relative paths are resolved to the application's working directory. Using an absolute path is recommended.
-
-* `attachment-symlink` bool   
-  Linux only: Uses the template to derive the attachment's local file path again, but with `$remote` and `$sender` being replaced by the respective human readable aliases (as stored in the purple buddy list). Symbolic links pointing to the numeric directories are created. Enabled by default.  
-  This feature is not available on Windows since there is no straight-forward C API to create a directory junction.
-
-* `attachment-url-template` string  
-  This is a template for an URL to write to the conversation after a file has been stored directly. For the supported place-holders, see `attachment-path-template`.
-
-  Default value is the empty string. A local `file://` URL will be generated on a best-effort basis.
 
 * `get-icons` string choice  
   Every time the plug-in connects, profile pictures are updated:

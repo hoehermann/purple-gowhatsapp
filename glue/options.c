@@ -79,29 +79,6 @@ gowhatsapp_add_account_options(GList *account_options)
         256
         );
     account_options = g_list_append(account_options, option);
-    
-    option = purple_account_option_string_new( // MEMCHECK: account_options takes ownership
-        "Attachment file path template",
-        GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_OPTION,
-        GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_DEFAULT
-        );
-    account_options = g_list_append(account_options, option);
-    
-    option = purple_account_option_string_new( // MEMCHECK: account_options takes ownership
-        "Attachment base url",
-        GOWHATSAPP_ATTACHMENT_URL_TEMPLATE_OPTION,
-        GOWHATSAPP_ATTACHMENT_URL_TEMPLATE_DEFAULT
-        );
-    account_options = g_list_append(account_options, option);
-
-    #ifndef WIN32
-    option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
-        "Alias attachment directories with symlinks",
-        GOWHATSAPP_ATTACHMENT_SYMLINK_OPTION,
-        TRUE
-        );
-    account_options = g_list_append(account_options, option);
-    #endif
 
     option = purple_account_option_int_new(
         "Maximum linked file-size (MB)",
@@ -130,30 +107,10 @@ gowhatsapp_add_account_options(GList *account_options)
         account_options = g_list_append(account_options, option);
     }
 
-    {
-        GList *choices = NULL;
-        choices = add_choice(choices, "download to user-defined location and show", GOWHATSAPP_HANDLE_IMAGES_CHOICE_BOTH);
-        choices = add_choice(choices, "download to temporary location and show", GOWHATSAPP_HANDLE_IMAGES_CHOICE_INLINE);
-        choices = add_choice(choices, "download to user-defined location only", GOWHATSAPP_HANDLE_IMAGES_CHOICE_ATTACHMENT);
-        option = purple_account_option_list_new( // MEMCHECK: account_options takes ownership
-            "How to handle images",
-            GOWHATSAPP_HANDLE_IMAGES_OPTION,
-            choices
-        );
-        account_options = g_list_append(account_options, option);
-    }
-
     option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
         "Discard old messages",
         GOWHATSAPP_DISCARD_OLD_MESSAGES_OPTION,
         FALSE
-        );
-    account_options = g_list_append(account_options, option);
-
-    option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
-        "Treat group as the origin of files",
-        GOWHATSAPP_GROUP_IS_FILE_ORIGIN_OPTION,
-        TRUE
         );
     account_options = g_list_append(account_options, option);
 

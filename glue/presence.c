@@ -52,6 +52,7 @@ gowhatsapp_handle_profile_picture(gowhatsapp_message_t *gwamsg)
     }
 
     // automatically persist profile picture
+    /*
     const char *local_path_template = purple_account_get_string(gwamsg->account, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_OPTION, GOWHATSAPP_ATTACHMENT_PATH_TEMPLATE_DEFAULT);
     if (local_path_template && local_path_template[0]) {
         time_t timestamp = time(NULL); // TODO: parse profile picture modification date
@@ -67,6 +68,7 @@ gowhatsapp_handle_profile_picture(gowhatsapp_message_t *gwamsg)
         g_free(local_directory);
         g_free(local_file_path);
     }
+    */
 }
 
 void 
