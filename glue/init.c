@@ -22,6 +22,7 @@
   */
 
 #include "gowhatsapp.h"
+#include "pidgin_paste.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -95,6 +96,7 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_pidgin_paste_init(plugin);
     return TRUE;
 }
 
@@ -102,6 +104,7 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_pidgin_paste_uninit();
     return TRUE;
 }
 

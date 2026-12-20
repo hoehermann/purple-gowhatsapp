@@ -51,7 +51,7 @@ gowhatsapp_chat_send_file(PurpleConnection *pc, int id, const char *filename)
     if (conv != NULL) {
         const gchar *who = purple_conversation_get_data(conv, "name");
         if (who != NULL) {
-            gowhatsapp_send_file(pc, who, (gchar *)filename); // TODO: there should be a group flag here somewhere
+            gowhatsapp_send_file(pc, who, (gchar *)filename); // the group is told by its address
         }
     }
     // TODO: display error if conv or who are NULL

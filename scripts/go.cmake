@@ -87,6 +87,7 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/send_file_checks.go
   ${CMAKE_SOURCE_DIR}/message_cache.go
   ${CMAKE_SOURCE_DIR}/groups.go
+  ${CMAKE_SOURCE_DIR}/attachments.go
   ${CMAKE_SOURCE_DIR}/bridge.c
   ${CMAKE_SOURCE_DIR}/bridge.h
   ${CMAKE_SOURCE_DIR}/constants.c

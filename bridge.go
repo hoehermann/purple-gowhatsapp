@@ -68,6 +68,7 @@ func gowhatsapp_go_close(account *PurpleAccount, purple_user_dir *C.char, userna
 	if ok {
 		handler.close(account, C.GoString(purple_user_dir), C.GoString(username))
 	}
+	forget_pasted(account)
 }
 
 //export gowhatsapp_go_logout
@@ -100,6 +101,9 @@ func gowhatsapp_go_send_message(account *PurpleAccount, who *C.char, message *C.
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// blocking mode
 			if handler.send_message(C.GoString(who), C.GoString(message), Cint_to_bool(is_group)) {
+				if took_echo(account) {
+					return 0 // sent, and shown part by part already: no echo
+				}
 				return 1 // indicate success for purple
 			} else {
 				return -1 // indicate error for purple

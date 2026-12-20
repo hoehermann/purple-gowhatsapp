@@ -61,6 +61,9 @@ This plug-in supports a couple of "IRC-style" commands. The user can write them 
 * `?vote ID [OPTION…]` and `?vote needle [OPTION…]`  
   Votes in a poll. The options are given by the numbers shown with the poll, separated by space or comma. Without any option, an earlier vote is removed. The poll must have been previously received and cached. In case the ID lookup fails, the most recent poll in the chat whose question contains the needle is used. The needle can only be a single word.
 
+* `?paste`  
+  Numbers the files copied to the clipboard, as a file manager copies them, or else its picture, and says their placeholders: `[Image#1]` or `[Video#2]` sends a picture or video as such, `[name#3]` sends what is numbered 3 as a file of that name, its own extension added if the name has none (`[report#3]` of `draft.pdf` goes as `report.pdf`). `Image` and `Video` do not convert a file: what goes as a photo or video, or as a file, is told by its content (a JPEG numbered 1 goes as a photo, written `[Video#1]` too). The numbers are the chat's own: a placeholder takes what was pasted in the same chat. Written into a message, each sends its file with the text after it as its caption; but a WebP picture goes as a sticker and Ogg audio as a voice message, and those take no caption: written as a file (`[name#N]`), they keep it. In Pidgin, pasting or dropping files into the input field puts their placeholders in at the cursor. The clipboard is read with [xclip](https://github.com/astrand/xclip), found in `PATH`.
+
 * `?logout`  
   Performs a log-out. The QR-code will be requested upon connecting again.
 
