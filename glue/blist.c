@@ -2,6 +2,33 @@
 #include "constants.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_subscribe_presence
 
+/*
+ * The group of those who wrote, but are not in the phone's address book, as tdlib-purple has one
+ * for strangers: they go there until they are, and then into the account's group.
+ */
+#define STRANGERS_GROUP "Whatsapp: not in contacts"
+
+static PurpleGroup *get_strangers_group(void) {
+    PurpleGroup *group = purple_blist_find_group(STRANGERS_GROUP);
+    if (!group) {
+        group = purple_group_new(STRANGERS_GROUP); // MEMCHECK: caller takes ownership
+        purple_blist_add_group(group, NULL);
+    }
+    return group;
+}
+
+/*
+ * A buddy in the strangers' group, now in the phone's address book, goes into the account's
+ * group; one the user put elsewhere stays there.
+ */
+void gowhatsapp_buddy_in_contacts(PurpleAccount *account, const char *identifier) {
+    PurpleBuddy *buddy = purple_blist_find_buddy(account, identifier);
+    PurpleGroup *group = buddy != NULL ? purple_buddy_get_group(buddy) : NULL;
+    if (group != NULL && purple_strequal(purple_group_get_name(group), STRANGERS_GROUP)) {
+        purple_blist_add_buddy(buddy, NULL, gowhatsapp_get_purple_group(), NULL);
+    }
+}
+
 PurpleGroup * gowhatsapp_get_purple_group() {
     PurpleGroup *group = purple_blist_find_group("Whatsapp");
     if (!group) {
@@ -36,7 +63,8 @@ PurpleBuddy * gowhatsapp_ensure_buddy_in_blist(PurpleAccount *account, const cha
     PurpleBuddy *buddy = purple_blist_find_buddy(account, identifier);
 
     if (!buddy) {
-        PurpleGroup *group = gowhatsapp_get_purple_group();
+        // a stranger who writes goes with the others not in the phone's address book
+        PurpleGroup *group = gowhatsapp_go_in_contacts(account, (char *)identifier) ? gowhatsapp_get_purple_group() : get_strangers_group();
         buddy = purple_buddy_new(account, identifier, name); // MEMCHECK: blist takes ownership
         purple_blist_add_buddy(buddy, NULL, group, NULL);
         gowhatsapp_subscribe_presence_updates(account, buddy);

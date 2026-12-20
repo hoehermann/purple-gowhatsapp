@@ -107,6 +107,9 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
                 gowhatsapp_roomlist_get_list(pc);
             } else {
                 gowhatsapp_ensure_buddy_in_blist(gwamsg->account, gwamsg->remoteJid, gwamsg->name);
+                if (gwamsg->subtype == 1) {
+                    gowhatsapp_buddy_in_contacts(gwamsg->account, gwamsg->remoteJid);
+                }
             }
             break;
         case gowhatsapp_message_type_disconnected:

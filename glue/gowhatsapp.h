@@ -58,6 +58,7 @@ char *gowhatsapp_get_cb_alias(PurpleConnection *gc, int id, const char *who);
 PurpleBuddy * gowhatsapp_ensure_buddy_in_blist(PurpleAccount *account, const char *remoteJid, const char *display_name);
 PurpleChat * gowhatsapp_ensure_group_chat_in_blist(PurpleAccount *account, const char *remoteJid, const char *topic);
 PurpleGroup * gowhatsapp_get_purple_group();
+void gowhatsapp_buddy_in_contacts(PurpleAccount *account, const char *identifier);
 PurpleChat * gowhatsapp_find_blist_chat(PurpleAccount *account, const char *jid);
 void gowhatsapp_add_buddy(PurpleConnection *pc, PurpleBuddy *buddy, PurpleGroup *group);
 void gowhatsapp_tooltip_text(PurpleBuddy *buddy, PurpleNotifyUserInfo *info, gboolean full);

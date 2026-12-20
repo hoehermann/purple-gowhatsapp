@@ -273,6 +273,10 @@ func gowhatsapp_go_get_contacts(account *PurpleAccount, flush C.int) {
 					if name == "" {
 						name = info.FirstName
 					}
+					if name != "" {
+						// in the phone's address book, not only known by the name they chose
+						cmessage.subtype = 1
+					}
 					if name == "" {
 						name = info.BusinessName
 					}
@@ -675,4 +679,27 @@ func purple_imgstore_find_by_id(image_id int) []byte {
 }
 
 func main() {
+}
+
+/*
+ * Whether the contact is in the phone's address book, rather than known only by the name they
+ * chose, as a stranger who writes is: for the buddy list's group to put them in.
+ */
+//export gowhatsapp_go_in_contacts
+func gowhatsapp_go_in_contacts(account *PurpleAccount, who *C.char) C.int {
+	handler, ok := handlers[account]
+	if !ok {
+		// signing off: none can be told to be a contact, and a later fetch of the contacts moves
+		// one who is
+		return 0
+	}
+	jid, err := parseJID(C.GoString(who))
+	if err != nil {
+		return 1
+	}
+	info, err := handler.client.Store.Contacts.GetContact(context.TODO(), jid)
+	if err != nil || !info.Found || (info.FullName == "" && info.FirstName == "") {
+		return 0
+	}
+	return 1
 }
