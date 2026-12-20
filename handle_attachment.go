@@ -159,7 +159,8 @@ func (handler *Handler) handle_attachment(message *waE2E.Message, id string, sou
 		}
 	}
 	if data_type != C.gowhatsapp_attachment_type_none {
-		caption = escape_text(caption)
+		// a reply's quote of what it answers before it (see quote_header)
+		caption = handler.media_quote(source.Chat, message) + escape_text(caption)
 		chat := source.Chat.ToNonAD().String()
 		sender := source.Sender.ToNonAD().String()
 		purple_handle_attachment(handler.account, chat, source.IsGroup, sender, caption, id, timestamp, data_type, filename, extension, mimetype, hash, length, downloadable)

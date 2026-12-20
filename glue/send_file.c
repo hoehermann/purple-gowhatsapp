@@ -10,6 +10,11 @@ static void
 gowhatsapp_xfer_send_init(PurpleXfer *xfer)
 {
     PurpleAccount *account = purple_xfer_get_account(xfer);
+    // a reply picked for the file whose message is not found: no file sent
+    if (!gowhatsapp_reply_with_file(account, purple_xfer_get_remote_user(xfer))) {
+        purple_xfer_cancel_local(xfer);
+        return;
+    }
     const char *who = purple_xfer_get_remote_user(xfer);
     const char *filename = purple_xfer_get_local_filename(xfer);
     char *error = gowhatsapp_go_send_file(account, (char *)who, (char *)filename);

@@ -35,6 +35,9 @@ void gowhatsapp_process_message(gowhatsapp_message_t *gwamsg);
 // display_message
 void gowhatsapp_display_text_message(PurpleAccount *account, const gchar * senderJid, const gchar * remoteJid, const gchar * text, const time_t timestamp, const gboolean isGroup, const gboolean isOutgoing, const gchar * name, PurpleMessageFlags flags, const gchar * messageId);
 
+// edit
+void gowhatsapp_show_edit(gowhatsapp_message_t *gwamsg);
+
 // message_filtering
 gboolean gowhatsapp_append_message_id_if_not_exists(PurpleAccount *account, char *message_id);
 gboolean gowhatsapp_message_is_new_enough(PurpleAccount *account, const time_t ts);
@@ -65,6 +68,13 @@ void gowhatsapp_assume_buddy_away(PurpleAccount *account, PurpleBuddy *buddy);
 void gowhatsapp_for_all_buddies(PurpleAccount *account, void(*func)(PurpleAccount *, PurpleBuddy *));
 
 // send_message
+void gowhatsapp_send_init(PurplePlugin *plugin);
+void gowhatsapp_send_uninit(void);
+// The echo written next is of the reply sent with this ID, if it is one: it gets its quote (none if NULL)
+void gowhatsapp_echo_quote(const char *id);
+// A file sent to who while its conversation's reply bar is up answers the message it names: FALSE,
+// the error told, if that message is not found
+gboolean gowhatsapp_reply_with_file(PurpleAccount *account, const char *who);
 int gowhatsapp_send_im(PurpleConnection *pc, const gchar *who, const gchar *message, PurpleMessageFlags flags);
 unsigned int gowhatsapp_send_typing(PurpleConnection *pc, const gchar *who, PurpleTypingState state);
 int gowhatsapp_send_chat(PurpleConnection *pc, int id, const gchar *message, PurpleMessageFlags flags);

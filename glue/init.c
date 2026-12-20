@@ -22,6 +22,9 @@
   */
 
 #include "gowhatsapp.h"
+#include "pidgin_edit.h"
+#include "pidgin_reply.h"
+#include "pidgin_jump.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -92,9 +95,20 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
     return actions;
 }
 
+// A reply picked while a message is edited in the input field: the edit given up, its draft back
+static void
+give_up_edit(PurpleConversation *conv)
+{
+    g_free(gowhatsapp_pidgin_take_edit(conv));
+}
+
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_pidgin_edit_init(plugin);
+    pidgin_ui_reply_init(plugin, give_up_edit);
+    gowhatsapp_pidgin_jump_init();
+    gowhatsapp_send_init(plugin);
     return TRUE;
 }
 
@@ -102,6 +116,10 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_pidgin_edit_uninit();
+    pidgin_ui_reply_uninit();
+    gowhatsapp_pidgin_jump_uninit();
+    gowhatsapp_send_uninit();
     return TRUE;
 }
 

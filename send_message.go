@@ -52,13 +52,30 @@ func (handler *Handler) prepare_reply(chat types.JID, text string) (bool, *Cache
 	parts := strings.Split(text, " ")
 	if len(parts) >= 3 && (parts[0] == "?reply" || parts[0] == "?r") {
 		cached_message := handler.lookup_cached_message_by_id(parts[1])
-		if cached_message == nil {
+		if cached_message == nil || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
+			// a message of another chat is none to answer here
 			cached_message = handler.lookup_cached_message_by_substring(chat, parts[1])
 		}
 		text = strings.Join(parts[2:], " ")
 		return true, cached_message, text
 	}
 	return false, nil, text
+}
+
+// Where the first space outside an HTML tag is in the markup, or -1
+func space_outside_tags(markup string) int {
+	in_tag := false
+	for i, r := range markup {
+		switch {
+		case r == '<':
+			in_tag = true
+		case r == '>':
+			in_tag = false
+		case r == ' ' && !in_tag:
+			return i
+		}
+	}
+	return -1
 }
 
 /*
@@ -160,32 +177,74 @@ func (handler *Handler) send_poll_vote(recipient types.JID, isGroup bool, poll_r
  * Returns true on success.
  */
 func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pango_message string) bool {
+	// a reply picked in Pidgin comes as "?reply ID " before the markup: taken off first, so that a
+	// picture may still lead the markup, and the command is not echoed
+	reply_to := ""
+	if rest, ok := strings.CutPrefix(pango_message, "?reply "); ok {
+		// a reference typed, part of a message's text, read as decompose_html reads the rest: its markup
+		// and entities taken out; it ends at a space outside the tags in it
+		if end := space_outside_tags(rest); end > 0 {
+			reply_to, pango_message = rest[:end], rest[end+1:]
+			if plain, _, err := decompose_html(reply_to); err == nil {
+				reply_to = plain
+			}
+		}
+	}
 	body_text, image_ids, err := decompose_html(pango_message)
 	if err != nil {
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 		return false
 	}
+	if reply_to != "" && len(image_ids) == 0 {
+		body_text = "?reply " + reply_to + " " + body_text
+	}
 	handler.log.Infof("After decomposing, message is „%s“ with %d images.", body_text, len(image_ids))
+	// a reply's caption is no command, whatever it starts with
+	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit && reply_to == "" {
+		if len(image_ids) > 0 {
+			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to edit: an edit cannot add a picture.")
+			return false
+		}
+		return handler.send_edit(recipient, isGroup, reference, new_text)
+	}
 	if len(image_ids) > 1 {
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "May only sent one image per message.")
 		return false
 	}
 	if len(image_ids) == 1 {
 		data := purple_imgstore_find_by_id(image_ids[0])
-		send_response, err := handler.send_file_bytes(recipient, isGroup, data, "image", false, body_text)
+		// a picture answering a message: its context the reply's, its echo with its quote
+		var reply *waE2E.ContextInfo
+		if reply_to != "" {
+			if reply = handler.reply_context(recipient, reply_to); reply == nil {
+				purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to prepare reply: Quoted message not found in cache.")
+				return false
+			}
+		}
+		send_response, err := handler.send_file_reply(recipient, isGroup, data, "image", false, body_text, reply)
 		if err != nil {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 			return false
 		}
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+		var echo_id *string
+		// the quote kept only for an echo to take
+		if reply != nil && (setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) || setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)) {
+			note_sent_quote(send_response.ID, handler.quote_header(recipient, reply))
+			if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
+				handler.note_sent(send_response.ID)
+			}
+			echo_id = &send_response.ID
+		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
 			// injects the original message (with the image tag)
-			purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, send_response.Timestamp, pango_message, nil)
+			purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, send_response.Timestamp, pango_message, echo_id)
 		}
 		return true
 	}
+	// a reply's text is no command, whatever it starts with
 	is_vote, poll_reference, choices, err := parse_vote_command(pango_message)
-	if is_vote {
+	if is_vote && reply_to == "" {
 		if err != nil {
 			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, fmt.Sprintf("Unable to vote: %v", err))
 			return false
@@ -218,7 +277,7 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 					ContextInfo: &waE2E.ContextInfo{
 						StanzaID:      &cached_message.ID,
 						Participant:   &participant,
-						QuotedMessage: &cached_message.Message,
+						QuotedMessage: proto.Clone(&cached_message.Message).(*waE2E.Message), // its own copy: an edit of the message quoted changes the cache's, not the quote sent
 					},
 				},
 			}
@@ -235,7 +294,18 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	} else {
 		// inject message back to self to indicate success
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+		// the echo of a reply starts with the quote of what it answers, as a reply received does
+		quote := ""
+		if ci := msg.GetExtendedTextMessage().GetContextInfo(); ci != nil {
+			quote = handler.quote_header(recipient, ci)
+		}
+		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
+			// for purple's echo, written once the sending returns
+			handler.note_sent(send_response.ID)
+			note_sent_quote(send_response.ID, quote)
+		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
+			note_sent_quote(send_response.ID, quote)
 			ownJid := handler.client.Store.ID.ToNonAD().String()
 			recipientJid := recipient.ToNonAD().String()
 			msgID := send_response.ID

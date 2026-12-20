@@ -136,7 +136,8 @@ func (handler *Handler) describe_cached_message(id string) string {
 
 func escape_text(text string) string {
 	// WhatsApp is a plain-text protocol (allowing < and >), but Pidgin expects HTML (demanding br and swallowing things which are looking like tags)
-	return strings.ReplaceAll(html.EscapeString(text), "\n", "<br>")
+	// and no word joiner, which shows as nothing: one in a message is where its body starts (see quote_header)
+	return strings.ReplaceAll(html.EscapeString(strings.ReplaceAll(text, "\u2060", "")), "\n", "<br>")
 }
 
 func (handler *Handler) handle_message(message *waE2E.Message, info types.MessageInfo, evt *events.Message) {
@@ -181,11 +182,13 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		return
 	}
 	isEdit := false
+	edited_id := ""
 	{
 		if pm := message.GetProtocolMessage(); pm != nil {
 			if em := pm.GetEditedMessage(); em != nil {
 				message = em
 				isEdit = true
+				edited_id = pm.GetKey().GetID()
 			} else if pm.Type != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE {
 				// the sender deleted a message for everyone
 				// Type must be checked for presence since REVOKE is the enum's zero value
@@ -194,6 +197,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		}
 	}
 	text += message.GetConversation()
+	quote := "" // HTML, before the text
 	{
 		etm := message.ExtendedTextMessage
 		if etm != nil {
@@ -201,18 +205,9 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			// link messages have message.Conversation set to nil anyway
 			// it should be safe to overwrite here
 			// quoted message repeats the text
-			ci := etm.ContextInfo
-			if ci != nil {
-				cm := ci.QuotedMessage
-				// the quoted message may itself be an extended text (a reply, a mention or a link)
-				quoted := cm.GetConversation()
-				if quoted == "" {
-					quoted = cm.GetExtendedTextMessage().GetText()
-				}
-				if quoted != "" {
-					quotelines := strings.Split(quoted, "\n")
-					text = "> " + strings.Join(quotelines, "\n> ") + "\n"
-				}
+			if ci := etm.ContextInfo; ci != nil && ci.QuotedMessage != nil {
+				// a reply: who wrote what it answers, linked to it, over its text
+				quote = handler.quote_header(info.MessageSource.Chat, ci)
 			}
 			if etm.Text != nil {
 				etmText := *etm.Text
@@ -331,17 +326,20 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			}
 		}
 	}
-	if text != "" {
-		if isEdit {
-			text = "[EDIT] " + text
+	if isEdit {
+		// the edited message's new text or caption; its attachments cannot change
+		if text == "" {
+			text = message_text(message)
 		}
-		text := escape_text(text)
+		handler.show_edit(info.MessageSource.Chat, info.MessageSource.IsGroup, info.MessageSource.Sender, &info.PushName, info.Timestamp, edited_id, message, text)
+		return
+	}
+	if text != "" {
+		text := quote + escape_text(text)
 		// note: info.PushName always denotes the sender (not the chat)
 		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
 	}
-	if !isEdit { // edited messages contain the changed texts, but attachments are absent since they cannot be changed
-		handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
-	}
+	handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
 	// evt.Info still holds the chat and sender as received, before the conversions above
 	handler.add_to_cache(message, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
 }
