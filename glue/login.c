@@ -6,9 +6,10 @@ gowhatsapp_login(PurpleAccount *account)
 {
     PurpleConnection *pc = purple_account_get_connection(account);
     
-    // this protocol does not support anything special right now
+    // formatting is sent as WhatsApp's marks (bold, italic, strikethrough); fonts and colours are not
     PurpleConnectionFlags pc_flags;
     pc_flags = purple_connection_get_flags(pc);
+    pc_flags |= PURPLE_CONNECTION_HTML;
     pc_flags |= PURPLE_CONNECTION_NO_FONTSIZE;
     pc_flags |= PURPLE_CONNECTION_NO_BGCOLOR;
     purple_connection_set_flags(pc, pc_flags);

@@ -15,7 +15,6 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
-	"golang.org/x/net/html"
 )
 
 func GetAnyPollCreationMessage(message *waE2E.Message) *waE2E.PollCreationMessage {
@@ -132,11 +131,6 @@ func (handler *Handler) describe_cached_message(id string) string {
 		}
 	}
 	return quote
-}
-
-func escape_text(text string) string {
-	// WhatsApp is a plain-text protocol (allowing < and >), but Pidgin expects HTML (demanding br and swallowing things which are looking like tags)
-	return strings.ReplaceAll(html.EscapeString(text), "\n", "<br>")
 }
 
 func (handler *Handler) handle_message(message *waE2E.Message, info types.MessageInfo, evt *events.Message) {
