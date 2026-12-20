@@ -118,6 +118,11 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
                 gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, 0, gwamsg->messageId);
             }
             break;
+        case gowhatsapp_message_type_edit:
+            if (!gowhatsapp_message_is_old(gwamsg)) {
+                gowhatsapp_show_edit(gwamsg);
+            }
+            break;
         case gowhatsapp_message_type_system:
             gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, PURPLE_MESSAGE_SYSTEM, gwamsg->messageId);
             break;

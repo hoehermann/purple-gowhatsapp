@@ -61,6 +61,9 @@ This plug-in supports a couple of "IRC-style" commands. The user can write them 
 * `?vote ID [OPTION…]` and `?vote needle [OPTION…]`  
   Votes in a poll. The options are given by the numbers shown with the poll, separated by space or comma. Without any option, an earlier vote is removed. The poll must have been previously received and cached. In case the ID lookup fails, the most recent poll in the chat whose question contains the needle is used. The needle can only be a single word.
 
+* `?edit ID text` and `?edit needle text`  
+  Edits a message of ours, sent from any device, giving it the new text, or a picture's, video's or document's new caption. The message must have been previously cached, and sent no more than 20 minutes ago, as WhatsApp allows. In case the ID lookup fails, the most recent message of ours containing the needle is edited. In Pidgin, right-clicking a message of ours offers "Edit Message", which puts its text into the input field: what is sent from there replaces it, and Esc leaves it as it was.
+
 * `?logout`  
   Performs a log-out. The QR-code will be requested upon connecting again.
 
