@@ -86,6 +86,10 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             break;
         case gowhatsapp_message_type_connected:
             gowhatsapp_close_qrcode(gwamsg->account);
+            if (gwamsg->name != NULL && gwamsg->name[0] != '\0') {
+                // as Pidgin names us in a group's members and our own lines, without an alias of the account
+                purple_connection_set_display_name(pc, gwamsg->name);
+            }
             if (purple_account_get_bool(gwamsg->account, GOWHATSAPP_REQUEST_CONTACTS_AFTER_LOGIN_OPTION, TRUE)) {
                 // after connecting, fetch contacts.
                 // results will come in asyncronously, see next case

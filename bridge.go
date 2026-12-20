@@ -384,10 +384,12 @@ func purple_pairing_succeeded(account *PurpleAccount) {
 /*
  * This will inform purple that the account has been connected.
  */
-func purple_connected(account *PurpleAccount) {
+func purple_connected(account *PurpleAccount, own_name string) {
 	cmessage := C.struct_gowhatsapp_message{
 		account: account,
 		msgtype: C.char(C.gowhatsapp_message_type_connected),
+		// our name as WhatsApp has it, which Pidgin shows for us where we have no alias
+		name: C.CString(own_name),
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }

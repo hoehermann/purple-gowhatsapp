@@ -106,6 +106,10 @@ func (handler *Handler) profile_picture_downloader() {
 }
 
 func (handler *Handler) lidToPn(jid types.JID, application_context string) types.JID {
+	// our own, which the store of mappings need not have (as after linking the device anew)
+	if own := handler.client.Store; jid.Server == types.HiddenUserServer && own.ID != nil && !own.LID.IsEmpty() && jid.User == own.LID.User {
+		return own.ID.ToNonAD()
+	}
 	if jid.Server == types.HiddenUserServer {
 		pnJid, err := handler.client.Store.LIDs.GetPNForLID(context.TODO(), jid)
 		if err == nil {

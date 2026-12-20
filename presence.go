@@ -20,7 +20,7 @@ import (
  */
 func (handler *Handler) handle_connected() {
 	if len(handler.client.Store.PushName) > 0 {
-		purple_connected(handler.account)
+		purple_connected(handler.account, handler.client.Store.PushName)
 	}
 }
 
