@@ -144,14 +144,6 @@ func (handler *Handler) forward(chat string, id string, to string, label string)
 		return
 	}
 	content := forwarded_copy(&cached_message.Message)
-	// what is shown of it, read now: the cache may change while it is sent
-	shown := "<i>Forwarded</i>"
-	if _, name := message_file(&cached_message.Message); name != "" {
-		shown += "<br><i>" + html.EscapeString(name) + "</i>"
-	}
-	if text := message_text(&cached_message.Message); text != "" {
-		shown += "<br>" + escape_text(text)
-	}
 	cached_message = nil
 	handler.log.Infof("Forwarding message %s to %s.", id, recipient.String())
 	response, err := handler.client.SendMessage(context.Background(), recipient, content)
@@ -159,13 +151,20 @@ func (handler *Handler) forward(chat string, id string, to string, label string)
 		handler.forward_failed(chat, label, err.Error())
 		return
 	}
-	isGroup := recipient.Server == types.GroupServer
-	handler.add_to_cache(content, response.ID, recipient, response.Sender, types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
-	// this device gets no echo of what it sends, nor libpurple of what was not typed: shown here, unless never
+	// this device gets no echo of what it sends, nor libpurple of what was not typed: shown here as one
+	// sent from another of our devices is, unless never
 	setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
-	if setting != C.GoString(C.GOWHATSAPP_ECHO_CHOICE_NEVER) {
-		purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, response.Timestamp, shown, &response.ID)
+	if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_NEVER) {
+		isGroup := recipient.Server == types.GroupServer
+		handler.add_to_cache(content, response.ID, recipient, response.Sender, types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
+		return
 	}
+	info := types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: recipient.Server == types.GroupServer},
+		ID:            response.ID,
+		Timestamp:     response.Timestamp,
+	}
+	handler.handle_message(content, info, &events.Message{Info: info, Message: content})
 }
 
 // Who sent the message, by name: ourselves by the name we go by
@@ -630,4 +629,23 @@ func gowhatsapp_go_group_kind(account *PurpleAccount, jid *C.char) C.int {
 	group_kinds_mutex.Lock()
 	defer group_kinds_mutex.Unlock()
 	return C.int(group_kinds[handler][C.GoString(jid)])
+}
+
+// whether a message says it was forwarded, as WhatsApp's apps show it
+func is_forwarded(message *waE2E.Message) bool {
+	for _, context := range []*waE2E.ContextInfo{
+		message.GetExtendedTextMessage().GetContextInfo(),
+		message.GetImageMessage().GetContextInfo(),
+		message.GetVideoMessage().GetContextInfo(),
+		message.GetAudioMessage().GetContextInfo(),
+		message.GetDocumentMessage().GetContextInfo(),
+		message.GetStickerMessage().GetContextInfo(),
+		message.GetLocationMessage().GetContextInfo(),
+		message.GetContactMessage().GetContextInfo(),
+	} {
+		if context.GetIsForwarded() {
+			return true
+		}
+	}
+	return false
 }
