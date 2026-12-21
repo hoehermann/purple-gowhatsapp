@@ -1559,7 +1559,7 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
     char *header_end = strstr(html, LOG_HEADER_END);
     gboolean marked = FALSE;
     GtkTextMark *start_mark = id != NULL ? get_mark(buffer, MARK_START, id) : NULL;
-    gboolean later_part = start_mark != NULL && g_hash_table_contains(written, id);
+    gboolean later_part = start_mark != NULL && g_hash_table_lookup_extended(written, id, NULL, NULL);
     // a message shown already, as one come since, keeps its marks there
     if (id != NULL && header_end != NULL && (start_mark == NULL || later_part)) {
         GtkTextIter start;
@@ -1587,7 +1587,7 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         if (earlier_part || (later_part && get_mark(buffer, MARK_FIRST, id) == NULL)) {
             set_mark(buffer, MARK_FIRST, id, earlier_part ? &where : &start);
         }
-        g_hash_table_add(written, g_strdup(id));
+        g_hash_table_insert(written, g_strdup(id), NULL);
         GtkTextMark *part_start = p_gtk_text_buffer_create_mark(buffer, NULL, &where, TRUE);
         if (!earlier_part) {
             set_mark(buffer, MARK_START, id, &where);
