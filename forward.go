@@ -153,14 +153,19 @@ func (handler *Handler) forward(chat string, id string, to string, label string)
 	}
 	// this device gets no echo of what it sends, nor libpurple of what was not typed: shown here as one
 	// sent from another of our devices is, unless never
+	// ours by our number, as send_message.go has it: the response may name our LID, which libpurple would not take for us
+	own := response.Sender
+	if handler.client.Store.ID != nil {
+		own = handler.client.Store.ID.ToNonAD()
+	}
 	setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
 	if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_NEVER) {
 		isGroup := recipient.Server == types.GroupServer
-		handler.add_to_cache(content, response.ID, recipient, response.Sender, types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
+		handler.add_to_cache(content, response.ID, recipient, own, types.MessageSource{Chat: recipient, Sender: own, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
 		return
 	}
 	info := types.MessageInfo{
-		MessageSource: types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: recipient.Server == types.GroupServer},
+		MessageSource: types.MessageSource{Chat: recipient, Sender: own, IsFromMe: true, IsGroup: recipient.Server == types.GroupServer},
 		ID:            response.ID,
 		Timestamp:     response.Timestamp,
 	}
