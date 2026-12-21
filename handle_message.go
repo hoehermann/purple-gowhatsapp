@@ -45,8 +45,6 @@ func format_location(lm *waE2E.LocationMessage) string {
 	if address := lm.GetAddress(); address != "" {
 		text += "\n" + address
 	}
-	lat, lon := lm.GetDegreesLatitude(), lm.GetDegreesLongitude()
-	text += fmt.Sprintf("\n%f, %f\nhttps://www.openstreetmap.org/?mlat=%f&mlon=%f", lat, lon, lat, lon)
 	if url := lm.GetURL(); url != "" {
 		text += "\n" + url
 	}
