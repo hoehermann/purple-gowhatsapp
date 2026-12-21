@@ -1418,8 +1418,10 @@ static GPtrArray *take_newer(PurpleConversation *conv, const log_place *from, gu
  * break before it or after it, its marks set where the log says which message it is, and its
  * place in the logs marked where it starts
  */
+// A later part of a message written here (its "Forwarded" line first, its body next) takes the marks,
+// while the first part keeps its own, as when shown live, so the message is taken out whole
 // Returns the ID of the message written, if it got its marks here, for its reactions; the caller frees it
-static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const taken_line *line, GtkTextMark *at, const char *before, const char *after, GArray *image_ids) {
+static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const taken_line *line, GtkTextMark *at, const char *before, const char *after, GArray *image_ids, GHashTable *written) {
     GtkTextBuffer *buffer = imhtml->text_buffer;
     char *html = load_logged_images(line->html, line->directory, image_ids);
     char *id = NULL;
@@ -1442,9 +1444,17 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
     g_ptr_array_add(state->lines, placed);
     char *header_end = strstr(html, LOG_HEADER_END);
     gboolean marked = FALSE;
+    GtkTextMark *start_mark = id != NULL ? get_mark(buffer, MARK_START, id) : NULL;
+    gboolean later_part = start_mark != NULL && g_hash_table_contains(written, id);
     // a message shown already, as one come since, keeps its marks there
-    if (id != NULL && header_end != NULL && get_mark(buffer, MARK_START, id) == NULL) {
-        marked = TRUE;
+    if (id != NULL && header_end != NULL && (start_mark == NULL || later_part)) {
+        marked = !later_part;
+        if (later_part && get_mark(buffer, MARK_FIRST, id) == NULL) {
+            GtkTextIter first;
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &first, start_mark);
+            set_mark(buffer, MARK_FIRST, id, &first);
+        }
+        g_hash_table_add(written, g_strdup(id));
         set_mark(buffer, MARK_START, id, &where);
         char *header = g_strndup(html, header_end + strlen(LOG_HEADER_END) - html);
         insert_at(imhtml, at, header);
@@ -1472,15 +1482,17 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+    GHashTable *written = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (guint n = 0; n < lines->len; n++) {
         guint i = newest_first_order ? lines->len - 1 - n : n;
         gboolean first = n == 0;
         gboolean last = n == lines->len - 1;
-        char *id = write_logged_line(imhtml, state, g_ptr_array_index(lines, i), at, !first || break_before_first ? "<br>" : NULL, last && break_after_last ? "<br>" : NULL, image_ids);
+        char *id = write_logged_line(imhtml, state, g_ptr_array_index(lines, i), at, !first || break_before_first ? "<br>" : NULL, last && break_after_last ? "<br>" : NULL, image_ids, written);
         if (id != NULL) {
             g_ptr_array_add(ids, id);
         }
     }
+    g_hash_table_destroy(written);
     // the reactions the plug-in keeps, under the messages they are to: the logs have none
     for (guint i = 0; i < ids->len; i++) {
         char *reactions = gowhatsapp_go_reactions_text(purple_conversation_get_account(conv), g_ptr_array_index(ids, i));
