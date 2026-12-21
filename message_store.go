@@ -237,13 +237,18 @@ func gowhatsapp_go_message_deleted(account *PurpleAccount, id *C.char) C.int {
 	if !ok {
 		return not_deleted
 	}
+	return C.int(handler.stored_deletion(C.GoString(id)))
+}
+
+// how the store has a message deleted: not_deleted also if not known
+func (handler *Handler) stored_deletion(id types.MessageID) int {
 	store := handler.message_db()
 	if store == nil {
 		return not_deleted
 	}
 	deleted := not_deleted
-	store.db.QueryRow(`SELECT deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, C.GoString(id)).Scan(&deleted)
-	return C.int(deleted)
+	store.db.QueryRow(`SELECT deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&deleted)
+	return deleted
 }
 
 // a chat cleared or deleted: its messages are gone
@@ -399,6 +404,12 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
  * store forgets them. Actions replayed by a full sync, as when linking, are of the past: let be.
  */
 func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID) {
+	// deleted for everyone already, here or elsewhere: the phone then deletes its own copy too,
+	// which is no news, and is not to take out one kept struck out here
+	if handler.stored_deletion(id) == deleted_for_all {
+		handler.log.Infof("Message %s, deleted for everyone already, was deleted on another device too.", id)
+		return
+	}
 	handler.forget_cached_message(id)
 	handler.store_deletion(id, deleted_for_me_only)
 	purple_chat_action(handler.account, handler.lidToPn(chat, "deleted for me").ToNonAD(), id, C.gowhatsapp_chat_action_delete_for_me)

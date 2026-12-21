@@ -147,4 +147,9 @@ func TestDeletionKept(t *testing.T) {
 	if deleted("ALL") != deleted_for_all {
 		t.Errorf("deleted for everyone not kept")
 	}
+	// then for itself by the phone, as it does after a deletion for everyone: no news, kept so
+	handler.handle_delete_for_me(types.NewJID("120363000000000000", types.GroupServer), "ALL")
+	if deleted("ALL") != deleted_for_all {
+		t.Errorf("deleted for everyone became deleted for us by the phone's own deletion")
+	}
 }
