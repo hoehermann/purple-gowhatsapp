@@ -219,7 +219,8 @@ func gowhatsapp_go_forward_text(account *PurpleAccount, chat *C.char, id *C.char
 	text := message_text(&cached_message.Message)
 	// a location or a contact as shown when it came
 	if lm := cached_message.Message.GetLocationMessage(); lm != nil {
-		text = format_location(lm)
+		// the position as a geo: URI, whose opening the desktop chooses
+		text = format_location(lm) + fmt.Sprintf("\ngeo:%.6f,%.6f", lm.GetDegreesLatitude(), lm.GetDegreesLongitude())
 	} else if cm := cached_message.Message.GetContactMessage(); cm != nil {
 		text = format_contact(cm.GetDisplayName(), cm.GetVcard())
 	}
