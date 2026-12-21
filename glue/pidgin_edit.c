@@ -540,12 +540,17 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
     GtkTextMark *start_mark = buffer != NULL ? get_mark(buffer, MARK_START, id) : NULL;
     GtkTextMark *body_mark = buffer != NULL ? get_mark(buffer, MARK_BODY, id) : NULL;
     GtkTextMark *end_mark = buffer != NULL ? get_mark(buffer, MARK_END, id) : NULL;
-    if (start_mark == NULL || body_mark == NULL || end_mark == NULL) {
+    // its main part may be trimmed away while another (its "Forwarded" line) is still shown
+    gboolean whole = start_mark != NULL && body_mark != NULL && end_mark != NULL;
+    guint parts = buffer != NULL ? count_parts(buffer, id) : 0;
+    if (!whole && (keep || parts == 0)) {
         return;
     }
     GtkTextIter from, body, to;
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
-    p_gtk_text_buffer_get_iter_at_mark(buffer, &to, end_mark);
+    if (whole) {
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &body, body_mark);
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &to, end_mark);
+    }
     if (keep) {
         // GtkIMHtml's own, as for <s>: a tag of ours would need a name, as GtkIMHtml compares the
         // names of all tags when it draws, and crashes on one without (so tdlib-purple found)
@@ -556,7 +561,7 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
     for (const char **kind = after; *kind != NULL; kind++) {
         GtkTextMark *mark = get_mark(buffer, *kind, id);
         GtkTextIter at;
-        if (mark != NULL) {
+        if (whole && mark != NULL) {
             p_gtk_text_buffer_get_iter_at_mark(buffer, &at, mark);
             if (p_gtk_text_iter_compare(&to, &at) < 0) {
                 to = at;
@@ -564,7 +569,6 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
         }
     }
     // all of its parts, each with the line break before it, the last one from the end back
-    guint parts = count_parts(buffer, id);
     if (parts == 0) {
         GtkTextMark *first_mark = get_mark(buffer, MARK_FIRST, id);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &from, first_mark != NULL ? first_mark : start_mark);
@@ -572,7 +576,9 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
     } else {
         // the parts in the order they stand, as one shown from the logs may stand before another
         GtkTextIter start;
-        p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+        if (whole) {
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+        }
         // the ranges as marks, as each deletion moves the iters of the others
         GPtrArray *ranges = g_ptr_array_new();
         for (guint i = 0; i < parts; i++) {
@@ -586,7 +592,7 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
             p_gtk_text_buffer_get_iter_at_mark(buffer, &part_start, start_of);
             p_gtk_text_buffer_get_iter_at_mark(buffer, &part_end, end_of);
             // the part with the message's text takes the line of its reactions under it too
-            GtkTextIter *end = p_gtk_text_iter_compare(&part_start, &start) <= 0 && p_gtk_text_iter_compare(&start, &part_end) <= 0 ? &to : &part_end;
+            GtkTextIter *end = whole && p_gtk_text_iter_compare(&part_start, &start) <= 0 && p_gtk_text_iter_compare(&start, &part_end) <= 0 ? &to : &part_end;
             g_ptr_array_add(ranges, p_gtk_text_buffer_create_mark(buffer, NULL, &part_start, TRUE));
             g_ptr_array_add(ranges, p_gtk_text_buffer_create_mark(buffer, NULL, end, TRUE));
         }
@@ -1561,7 +1567,8 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
             p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
         }
         // an earlier part, from an older batch of lines, stands before the part with the marks
-        gboolean earlier_part = later_part && p_gtk_text_iter_compare(&where, &start) < 0;
+        // (written at its start, as the older lines go before the newer)
+        gboolean earlier_part = later_part && p_gtk_text_iter_compare(&where, &start) <= 0;
         marked = !later_part;
         // a later part takes the marks: the line of reactions under the part before goes, to be
         // written again under this one

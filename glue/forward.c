@@ -365,7 +365,7 @@ static gboolean send_entered(gpointer data) {
     entering = g_list_remove(entering, forward);
     if (g_list_find(purple_accounts_get_all(), forward->account) == NULL) {
         // the account to send from deleted meanwhile: nothing to send from
-        entering_chat_free(forward);
+        entering_failed(forward, "its account is gone");
         return FALSE;
     }
     PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, forward->name, forward->account);
