@@ -439,6 +439,10 @@ func (handler *Handler) learn_group(group *types.GroupInfo, changed bool) {
 	}
 	group_kinds_mutex.Lock()
 	defer group_kinds_mutex.Unlock()
+	// a connection closed meanwhile, or replaced, keeps nothing
+	if group_learners[handler.account] != handler {
+		return
+	}
 	if group_kinds[handler] == nil {
 		group_kinds[handler] = map[string]int{}
 	}
@@ -574,6 +578,19 @@ func (handler *Handler) learn_groups() {
 	}
 	group_kinds[handler] = kinds
 	group_members[handler] = members
+}
+
+// What a connection learnt of its groups, forgotten as it closes; what it still learns is not kept
+func (handler *Handler) forget_groups() {
+	group_kinds_mutex.Lock()
+	defer group_kinds_mutex.Unlock()
+	delete(group_kinds, handler)
+	delete(group_members, handler)
+	delete(group_watchers, handler)
+	delete(group_fetches, handler)
+	if group_learners[handler.account] == handler {
+		delete(group_learners, handler.account)
+	}
 }
 
 // how many members' names a group's line shows, before "and N more"

@@ -176,12 +176,20 @@ static GtkTextMark *get_part_mark(GtkTextBuffer *buffer, const char *kind, guint
     return mark;
 }
 
+// How many parts the message was given: some may be gone since, trimmed away with their lines
+static guint count_parts(GtkTextBuffer *buffer, const char *id) {
+    char *key = g_strconcat(MARK_PART_START, id, NULL);
+    guint parts = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(buffer), key));
+    g_free(key);
+    return parts;
+}
+
 // One more part of the message, from where it starts to where it ends
 static void add_part(GtkTextBuffer *buffer, const char *id, const GtkTextIter *from, const GtkTextIter *to) {
-    guint part = 0;
-    while (get_part_mark(buffer, MARK_PART_START, part, id) != NULL) {
-        part++;
-    }
+    guint part = count_parts(buffer, id);
+    char *key = g_strconcat(MARK_PART_START, id, NULL);
+    g_object_set_data_full(G_OBJECT(buffer), key, GUINT_TO_POINTER(part + 1), NULL);
+    g_free(key);
     char *start = g_strdup_printf("%s%u-%s", MARK_PART_START, part, id);
     char *end = g_strdup_printf("%s%u-%s", MARK_PART_END, part, id);
     // what is written later right before or right after it stays out of it
@@ -556,29 +564,30 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
         }
     }
     // all of its parts, each with the line break before it, the last one from the end back
-    guint parts = 0;
-    while (get_part_mark(buffer, MARK_PART_START, parts, id) != NULL) {
-        parts++;
-    }
+    guint parts = count_parts(buffer, id);
     if (parts == 0) {
         GtkTextMark *first_mark = get_mark(buffer, MARK_FIRST, id);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &from, first_mark != NULL ? first_mark : start_mark);
         delete_part(imhtml, &from, &to);
     } else {
         // the parts in the order they stand, as one shown from the logs may stand before another
-        GtkTextIter *starts = g_new(GtkTextIter, parts), *ends = g_new(GtkTextIter, parts);
-        for (guint i = 0; i < parts; i++) {
-            p_gtk_text_buffer_get_iter_at_mark(buffer, &starts[i], get_part_mark(buffer, MARK_PART_START, i, id));
-            p_gtk_text_buffer_get_iter_at_mark(buffer, &ends[i], get_part_mark(buffer, MARK_PART_END, i, id));
-        }
         GtkTextIter start;
         p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
         // the ranges as marks, as each deletion moves the iters of the others
         GPtrArray *ranges = g_ptr_array_new();
         for (guint i = 0; i < parts; i++) {
+            GtkTextMark *start_of = get_part_mark(buffer, MARK_PART_START, i, id);
+            GtkTextMark *end_of = get_part_mark(buffer, MARK_PART_END, i, id);
+            // a part trimmed away, or half of it: nothing of it to take out
+            if (start_of == NULL || end_of == NULL) {
+                continue;
+            }
+            GtkTextIter part_start, part_end;
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &part_start, start_of);
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &part_end, end_of);
             // the part with the message's text takes the line of its reactions under it too
-            GtkTextIter *end = p_gtk_text_iter_compare(&starts[i], &start) <= 0 && p_gtk_text_iter_compare(&start, &ends[i]) <= 0 ? &to : &ends[i];
-            g_ptr_array_add(ranges, p_gtk_text_buffer_create_mark(buffer, NULL, &starts[i], TRUE));
+            GtkTextIter *end = p_gtk_text_iter_compare(&part_start, &start) <= 0 && p_gtk_text_iter_compare(&start, &part_end) <= 0 ? &to : &part_end;
+            g_ptr_array_add(ranges, p_gtk_text_buffer_create_mark(buffer, NULL, &part_start, TRUE));
             g_ptr_array_add(ranges, p_gtk_text_buffer_create_mark(buffer, NULL, end, TRUE));
         }
         for (guint i = 0; i < ranges->len; i += 2) {
@@ -591,12 +600,18 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
             p_gtk_text_buffer_delete_mark(buffer, g_ptr_array_index(ranges, i));
         }
         g_ptr_array_free(ranges, TRUE);
-        g_free(starts);
-        g_free(ends);
         for (guint i = 0; i < parts; i++) {
-            p_gtk_text_buffer_delete_mark(buffer, get_part_mark(buffer, MARK_PART_START, i, id));
-            p_gtk_text_buffer_delete_mark(buffer, get_part_mark(buffer, MARK_PART_END, i, id));
+            const char *kinds[] = {MARK_PART_START, MARK_PART_END, NULL};
+            for (const char **kind = kinds; *kind != NULL; kind++) {
+                GtkTextMark *mark = get_part_mark(buffer, *kind, i, id);
+                if (mark != NULL) {
+                    p_gtk_text_buffer_delete_mark(buffer, mark);
+                }
+            }
         }
+        char *key = g_strconcat(MARK_PART_START, id, NULL);
+        g_object_set_data(G_OBJECT(buffer), key, NULL);
+        g_free(key);
     }
     const char *kinds[] = {MARK_FIRST, MARK_START, MARK_BODY, MARK_END, MARK_REACTIONS, NULL};
     for (const char **kind = kinds; *kind != NULL; kind++) {
@@ -1548,6 +1563,20 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         // an earlier part, from an older batch of lines, stands before the part with the marks
         gboolean earlier_part = later_part && p_gtk_text_iter_compare(&where, &start) < 0;
         marked = !later_part;
+        // a later part takes the marks: the line of reactions under the part before goes, to be
+        // written again under this one
+        GtkTextMark *reactions_mark = later_part && !earlier_part ? get_mark(buffer, MARK_REACTIONS, id) : NULL;
+        if (reactions_mark != NULL) {
+            GtkTextIter old_end, line_end;
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &old_end, get_mark(buffer, MARK_END, id));
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &line_end, reactions_mark);
+            if (p_gtk_text_iter_compare(&old_end, &line_end) < 0) {
+                p_gtk_imhtml_delete(imhtml, &old_end, &line_end);
+            }
+            p_gtk_text_buffer_delete_mark(buffer, reactions_mark);
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &where, at);
+            marked = TRUE;
+        }
         if (earlier_part || (later_part && get_mark(buffer, MARK_FIRST, id) == NULL)) {
             set_mark(buffer, MARK_FIRST, id, earlier_part ? &where : &start);
         }
@@ -1661,7 +1690,7 @@ static void take_out(GtkIMHtml *imhtml, history_state *state, GtkTextIter *from,
         for (GSList *m = marks; m != NULL; m = m->next) {
             const char *name = p_gtk_text_mark_get_name(m->data);
             // where the cut starts, the end of the message kept before it, and its reactions', are its own
-            if (at_cut && name != NULL && (g_str_has_prefix(name, MARK_END) || g_str_has_prefix(name, MARK_REACTIONS))) {
+            if (at_cut && name != NULL && (g_str_has_prefix(name, MARK_END) || g_str_has_prefix(name, MARK_PART_END) || g_str_has_prefix(name, MARK_REACTIONS))) {
                 continue;
             }
             if (line_mark_of(m->data) != NULL || m->data == state->live_mark || (name != NULL && g_str_has_prefix(name, "gowhatsapp-") && !g_str_has_prefix(name, EDIT_NOTICE))) {

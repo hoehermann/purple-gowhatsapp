@@ -363,6 +363,11 @@ static gboolean send_entered(gpointer data) {
     entering_chat *forward = data;
     forward->timeout = 0;
     entering = g_list_remove(entering, forward);
+    if (g_list_find(purple_accounts_get_all(), forward->account) == NULL) {
+        // the account to send from deleted meanwhile: nothing to send from
+        entering_chat_free(forward);
+        return FALSE;
+    }
     PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, forward->name, forward->account);
     if (conv == NULL || purple_conv_chat_has_left(PURPLE_CONV_CHAT(conv))) {
         // joined, then left before the forward went: as forward_elsewhere says it
