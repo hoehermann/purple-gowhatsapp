@@ -559,12 +559,16 @@ static void staged_file_free(gpointer data) {
     g_free(file);
 }
 
-// the first forward waiting for a transfer, if one is, is its: bound to it, and returned
-static staged_file *staged_transfer_bind(PurpleXfer *xfer) {
+/*
+ * The first forward waiting for a transfer, if one is, is its: bound to it, and returned. Only one
+ * whose transfer could not be told at once (see gowhatsapp_forward_file) still waits; given, only
+ * that one is looked for.
+ */
+static staged_file *staged_transfer_bind_to(PurpleXfer *xfer, staged_file *only) {
     const char *path = purple_xfer_get_local_filename(xfer);
     for (GList *w = staged_waiting; w != NULL && path != NULL; w = w->next) {
         staged_file *file = w->data;
-        if (file->to_account == purple_xfer_get_account(xfer) && purple_strequal(file->path, path)) {
+        if ((only == NULL || file == only) && file->to_account == purple_xfer_get_account(xfer) && purple_strequal(file->path, path)) {
             staged_waiting = g_list_delete_link(staged_waiting, w);
             if (staged == NULL) {
                 staged = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, staged_file_free);
@@ -574,6 +578,10 @@ static staged_file *staged_transfer_bind(PurpleXfer *xfer) {
         }
     }
     return NULL;
+}
+
+static staged_file *staged_transfer_bind(PurpleXfer *xfer) {
+    return staged_transfer_bind_to(xfer, NULL);
 }
 
 static void staged_transfer_accepted(PurpleXfer *xfer, gpointer data) {
@@ -664,6 +672,9 @@ void gowhatsapp_forward_file(gowhatsapp_message_t *gwamsg) {
         file->to_account = to_account;
         file->path = g_strdup(gwamsg->filename);
         staged_waiting = g_list_append(staged_waiting, file);
+        // the transfers before: one the send makes at once is this forward's, bound before
+        // another of the same file can end first
+        GList *before = g_list_copy(purple_xfers_get_all());
         if (to_chat) {
 #if PURPLE_VERSION_CHECK(2, 14, 0)
             serv_chat_send_file(purple_account_get_connection(to_account), purple_conv_chat_get_id(PURPLE_CONV_CHAT(chat)), gwamsg->filename);
@@ -671,6 +682,13 @@ void gowhatsapp_forward_file(gowhatsapp_message_t *gwamsg) {
         } else {
             serv_send_file(purple_account_get_connection(to_account), gwamsg->senderJid, gwamsg->filename);
         }
+        for (GList *x = purple_xfers_get_all(); x != NULL; x = x->next) {
+            if (g_list_find(before, x->data) == NULL && (staged == NULL || g_hash_table_lookup(staged, x->data) == NULL) &&
+                staged_transfer_bind_to(x->data, file) != NULL) {
+                break;
+            }
+        }
+        g_list_free(before);
     } else {
         char *text = g_strdup_printf("The file of the message was not forwarded to %s: the account is not connected", gwamsg->name);
         forward_failed(gwamsg->account, gwamsg->remoteJid, text);

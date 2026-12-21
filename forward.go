@@ -555,8 +555,16 @@ func (handler *Handler) learn_groups() {
 		members[jid] = fetch.members[jid]
 	}
 	// those of the account's earlier connections, now replaced: not looked up in handlers, which
-	// purple's main loop writes as accounts log in and out, while this runs in the background
+	// purple's main loop writes as accounts log in and out, while this runs in the background; one
+	// whose fetch failed has only its watcher noted, so both are looked through
+	earlier := map[*Handler]bool{}
 	for handler_of := range group_kinds {
+		earlier[handler_of] = true
+	}
+	for handler_of := range group_watchers {
+		earlier[handler_of] = true
+	}
+	for handler_of := range earlier {
 		if handler_of != handler && handler_of.account == handler.account {
 			delete(group_kinds, handler_of)
 			delete(group_members, handler_of)
