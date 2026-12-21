@@ -18,6 +18,7 @@ typedef struct {
     char *label;
     char *details; // a group's members, NULL if not known
     GHashTable *components; // a chat's of the buddy list, to enter it by if closed
+    gboolean may_join;      // closed when listed, and said to be joined if picked
 } destination;
 
 typedef struct {
@@ -154,6 +155,7 @@ static GPtrArray *destinations(PurpleAccount *source) {
                     if (to != NULL && to->details == NULL && !enters_locally(account) && !chat_is_open(account, to->name)) {
                         // picked deliberately, it is joined, as anyone posting there must be: said, so that it is
                         to->details = g_strdup("Not joined: forwarding joins the room");
+                        to->may_join = TRUE;
                     }
                     if (to != NULL && components != NULL) {
                         to->components = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -398,7 +400,8 @@ static void forward_elsewhere(forward_request *request, const destination *to) {
     } else {
         // a buddy's conversation is opened only once something is sent there
         conv = to->is_chat && chat_is_open(account, to->name) ? purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, to->name, account) : NULL;
-        if (to->is_chat && conv == NULL && to->components == NULL) {
+        // one open when listed, and left meanwhile, is not joined unasked
+        if (to->is_chat && conv == NULL && (to->components == NULL || !(to->may_join || enters_locally(account)))) {
             reason = "the chat is no longer open";
         }
     }
