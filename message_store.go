@@ -84,7 +84,10 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	message_dbs.stores[handler.account] = &message_db{db: db, owner: handler.username}
 	message_dbs.Unlock()
 	if _, err := os.Stat(old_file); err == nil {
-		handler.LoadCachedMessages(old_file)
+		// a file not read whole is kept, for another try
+		if !handler.LoadCachedMessages(old_file) {
+			return
+		}
 		failed := 0
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]

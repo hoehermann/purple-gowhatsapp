@@ -78,8 +78,9 @@ void gowhatsapp_chat_action(gowhatsapp_message_t *gwamsg) {
     char *marked = purple_strequal(purple_core_get_ui(), "gtk-gaim") ? g_strconcat(notice, GOWHATSAPP_CLEARED_MARKER, NULL) : g_strdup(notice);
     if (conv != NULL) {
         purple_conversation_clear_message_history(conv);
-        if (purple_conversation_is_logging(conv)) {
-            // logged, marked: the conversation is filled anew from the logs, after it only
+        // logged as HTML, marked: the conversation is filled anew from the logs, after it only;
+        // another format leaves no boundary there, so it is done as for an unlogged one
+        if (purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
             purple_conversation_write(conv, NULL, marked, PURPLE_MESSAGE_SYSTEM, time(NULL));
             gowhatsapp_pidgin_history_cleared(conv);
         } else {

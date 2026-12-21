@@ -1432,8 +1432,12 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         char *edited_id = g_strndup(edit + strlen(GOWHATSAPP_EDIT_MARKER_START), edit_end - edit - strlen(GOWHATSAPP_EDIT_MARKER_START));
         char *new_text = g_strndup(text + strlen(GOWHATSAPP_TEXT_MARKER), edit - text - strlen(GOWHATSAPP_TEXT_MARKER));
         char *rest = edit_end + strlen(GOWHATSAPP_LOG_MARKER_END);
-        if (gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
-            g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
+        // a message deleted since keeps no text in its edit's notice either
+        gboolean deleted = gowhatsapp_go_message_deleted(purple_conversation_get_account(conv), edited_id) != 0;
+        if (deleted || gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
+            if (!deleted) {
+                g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
+            }
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
@@ -2012,8 +2016,8 @@ void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     history_state *state = g_new0(history_state, 1);
     state->buffer = imhtml->text_buffer;
     state->lines = g_ptr_array_new_with_free_func(line_mark_free);
-    // logged, the notice is the logs' last line, after which they are taken; not, it is left empty
-    if (purple_conversation_is_logging(conv)) {
+    // logged as HTML, the notice is the logs' last line, after which they are taken; not, it is left empty
+    if (purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
         fill_newest(imhtml, state, conv);
     }
     // the earlier state goes with it
