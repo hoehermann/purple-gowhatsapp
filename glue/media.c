@@ -856,6 +856,13 @@ void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg) {
     gwamsg->download_handle = 0;
 
     PurpleAccount *account = gwamsg->account;
+    if (!purple_privacy_check(account, gwamsg->isGroup ? gwamsg->senderJid : gwamsg->remoteJid)) {
+        // libpurple would write nothing of a sender it turns away: no stand-in to fill, nothing fetched or logged
+        purple_debug_info(GOWHATSAPP_NAME, "Medium of message %s from %s not shown: the sender is blocked.\n", gwamsg->messageId, gwamsg->isGroup ? gwamsg->senderJid : gwamsg->remoteJid);
+        g_free(gwamsg->blob);
+        gwamsg->blob = NULL;
+        return;
+    }
     media_item *item = g_new0(media_item, 1);
     item->account = account;
     item->chat = g_strdup(gwamsg->remoteJid);
