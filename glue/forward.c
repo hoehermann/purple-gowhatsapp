@@ -328,16 +328,21 @@ static void send_elsewhere(PurpleAccount *source, const char *chat, const char *
     g_free(html);
 }
 
-static gboolean entering_timed_out(gpointer data) {
-    entering_chat *forward = data;
-    forward->timeout = 0;
+// Tells why a forward waiting for a chat was not sent, and frees it
+static void entering_failed(entering_chat *forward, const char *reason) {
     entering = g_list_remove(entering, forward);
     if (g_list_find(purple_accounts_get_all(), forward->source) != NULL) {
-        char *text = g_strdup_printf("The message was not forwarded to %s: the chat could not be entered.", forward->label);
+        char *text = g_strdup_printf("The message was not forwarded to %s: %s.", forward->label, reason);
         forward_failed(forward->source, forward->chat, text);
         g_free(text);
     }
     entering_chat_free(forward);
+}
+
+static gboolean entering_timed_out(gpointer data) {
+    entering_chat *forward = data;
+    forward->timeout = 0;
+    entering_failed(forward, "the chat could not be entered");
     return FALSE;
 }
 
@@ -360,7 +365,8 @@ static gboolean send_entered(gpointer data) {
     entering = g_list_remove(entering, forward);
     PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, forward->name, forward->account);
     if (conv == NULL || purple_conv_chat_has_left(PURPLE_CONV_CHAT(conv))) {
-        entering_timed_out(forward); // told as failed, and freed
+        // joined, then left before the forward went: as forward_elsewhere says it
+        entering_failed(forward, "the chat is no longer open");
         return FALSE;
     }
     if (g_list_find(purple_accounts_get_all(), forward->source) != NULL) {
