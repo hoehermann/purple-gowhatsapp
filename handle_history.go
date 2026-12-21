@@ -722,11 +722,11 @@ func history_text(message *waE2E.Message) string {
 		if label == "" {
 			label = "Shared location"
 		}
-		return fmt.Sprintf("%s: https://www.openstreetmap.org/?mlat=%f&mlon=%f", label,
+		return fmt.Sprintf("%s: geo:%.6f,%.6f", label,
 			m.GetDegreesLatitude(), m.GetDegreesLongitude())
 	}
 	if m := message.GetLiveLocationMessage(); m != nil {
-		return fmt.Sprintf("Shared live location (last position: https://www.openstreetmap.org/?mlat=%f&mlon=%f)",
+		return fmt.Sprintf("Shared a live location, of which only the initial position can be shown: geo:%.6f,%.6f",
 			m.GetDegreesLatitude(), m.GetDegreesLongitude())
 	}
 	if m := GetAnyPollCreationMessage(message); m != nil {
