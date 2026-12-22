@@ -2,6 +2,7 @@
 #include "constants.h"
 #include "../bridge.h"
 #include "bridge.h"
+#include "libwhatsmeow.h" // for gowhatsapp_go_delete_handle
 
 /*
  * This is the C/gtk side of the go → C communication.
@@ -20,6 +21,21 @@
  * Queries Pidgin for a list of all accounts.
  * Ignores message if no appropriate connection exists.
  */
+// a message not handled: what only its handler would release
+static void drop_message(gowhatsapp_message_t * gwamsg) {
+    if (gwamsg->msgtype == gowhatsapp_message_type_attachment || gwamsg->msgtype == gowhatsapp_message_type_media) {
+        if (gwamsg->download_handle) {
+            gowhatsapp_go_delete_handle(gwamsg->download_handle);
+            gwamsg->download_handle = 0;
+        }
+        g_free(gwamsg->blob);
+        gwamsg->blob = NULL;
+    }
+    if (gwamsg->msgtype == gowhatsapp_message_type_media) {
+        gowhatsapp_media_dropped(gwamsg);
+    }
+}
+
 static void process_message(gowhatsapp_message_t * gwamsg) {
     if (gwamsg->msgtype == gowhatsapp_message_type_log) {
         // log messages do not need an active connection
@@ -29,11 +45,13 @@ static void process_message(gowhatsapp_message_t * gwamsg) {
     int account_exists = gowhatsapp_account_exists(gwamsg->account);
     if (account_exists == 0) {
         purple_debug_warning(GOWHATSAPP_NAME, "No account %p. Ignoring message.\n", gwamsg->account);
+        drop_message(gwamsg);
         return;
     }
     PurpleConnection *connection = purple_account_get_connection(gwamsg->account);
     if (connection == NULL) {
         purple_debug_warning(GOWHATSAPP_NAME, "No active connection for account %p. Ignoring message.\n", gwamsg->account);
+        drop_message(gwamsg);
         return;
     }
     gowhatsapp_process_message(gwamsg);
@@ -69,5 +87,7 @@ void gowhatsapp_free_message(gowhatsapp_message_t *gwamsg) {
     g_free(gwamsg->pairing_qrdata);
     g_free(gwamsg->pairing_qrterminal);
     g_strfreev(gwamsg->participants);
+    g_free(gwamsg->local_path);
+    g_strfreev(gwamsg->variants);
     g_free(gwamsg);
 }

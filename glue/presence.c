@@ -45,8 +45,7 @@ gowhatsapp_handle_profile_picture(gowhatsapp_message_t *gwamsg)
         purple_blist_node_set_string(&buddy->node, "picture_date", gwamsg->text);
         // TODO: use purple_buddy_icons_set_account_icon_timestamp instead of saving the time string
         const char *alias = purple_buddy_get_alias(buddy);
-        // do not use alias if it is NULL, empty or containing directory separator (characters unfit for use in file-system are not checked or escaped)
-        if (alias != NULL && *alias != 0 && strchr(alias, '/') == NULL) {
+        if (gowhatsapp_alias_fits_path(alias)) {
             buddy_alias = alias;
         }
     }

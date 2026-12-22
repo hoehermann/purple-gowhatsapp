@@ -79,6 +79,10 @@ static void action_logout(PurplePluginAction* action) {
   gowhatsapp_go_logout(account);
 }
 
+static void action_media_cache(PurplePluginAction* action) {
+  gowhatsapp_open_media_cache();
+}
+
 static GList * actions(PurplePlugin *plugin, gpointer context) {
     GList* actions = NULL;
     {
@@ -89,12 +93,17 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
         PurplePluginAction *act = purple_plugin_action_new("Logout", &action_logout);
         actions = g_list_append(actions, act);
     }
+    {
+        PurplePluginAction *act = purple_plugin_action_new("Open the Folder of Downloads", &action_media_cache);
+        actions = g_list_append(actions, act);
+    }
     return actions;
 }
 
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_media_init(plugin);
     return TRUE;
 }
 
@@ -102,6 +111,7 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_media_uninit();
     return TRUE;
 }
 
@@ -129,6 +139,7 @@ static PurplePluginProtocolInfo prpl_info = {
     // managing buddies (contacts)
     .add_buddy = gowhatsapp_add_buddy,
     .tooltip_text = gowhatsapp_tooltip_text,
+    .blist_node_menu = gowhatsapp_blist_node_menu,
     // file transfer
     .new_xfer = gowhatsapp_new_xfer,
     .send_typing = gowhatsapp_send_typing,
