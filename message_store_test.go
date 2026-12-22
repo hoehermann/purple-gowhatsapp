@@ -203,6 +203,23 @@ func TestEditKept(t *testing.T) {
 	if got := handler.edited_text("PLAIN"); got != "друге" {
 		t.Errorf("PLAIN edited, notice logged: edited text %q", got)
 	}
+	// its logged text dropped between the edit reading the message and writing it back: made again on that
+	race_path, race_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:02:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message RACE-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RACE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		gowhatsapp_store_logged_go(handler, id, race_path, race_ends[0])
+	}
+	handler.store_edit("RACE", "друге")
+	store_edit_read = nil
+	if got := read_back("RACE"); got != "друге" {
+		t.Errorf("RACE edited, its text dropped meanwhile: read back %q", got)
+	}
+	if got := handler.edited_text("RACE"); got != "друге" {
+		t.Errorf("RACE edited, its text dropped meanwhile: edited text %q", got)
+	}
 	// a picture without a caption given one
 	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}, "IMAGE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
 	handler.store_edit("IMAGE", "підпис")

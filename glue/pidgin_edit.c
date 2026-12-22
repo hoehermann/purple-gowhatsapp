@@ -1652,44 +1652,62 @@ static gint trim_window(PurpleConversation *conv) {
     return replayable ? window_lines() : 0;
 }
 
+// Of the marks at the offset, the latest before the place (of all, with none)
+static line_mark *latest_at(history_state *state, gint offset, const log_place *before) {
+    line_mark *latest = NULL;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+        if (p_gtk_text_iter_get_offset(&iter) == offset && (before == NULL || compare_places(&line->place, before) < 0) &&
+            (latest == NULL || compare_places(&line->place, &latest->place) > 0)) {
+            latest = line;
+        }
+    }
+    return latest;
+}
+
 /*
- * The first line read back, by its mark: of those where the text starts, as Pidgin trimming it
- * leaves the marks of the lines it took out there, the latest, the others forgotten; or, those just
- * before it having been taken out (deleted for us), the earliest of them, which need no reading
- * again (else a run of them as long as what is read at once would be read again and again)
+ * The first line read back, by its mark. The marks of the lines Pidgin trims away (its own
+ * scrollback) stay where the text starts now, as do those of the lines taken out (deleted for us).
+ * Of the marks there, the latest is of the line shown there, unless what is shown there came as it
+ * did (the mark of where that starts there too, the lines read back all trimmed away). The logs are
+ * read on from before the line shown; or, those just before it having been taken out, from before
+ * the earliest of them, which need no reading again (else a run of them as long as what is read at
+ * once would be read again and again); a line trimmed away is never passed over so. NULL: read on
+ * from before what came as it did (lines of it trimmed away have no marks to read them back by).
  */
 static line_mark *first_line(history_state *state) {
-    line_mark *first = NULL;
     gint first_offset = 0;
+    gboolean any = FALSE;
     for (guint i = 0; i < state->lines->len; i++) {
         line_mark *line = g_ptr_array_index(state->lines, i);
         GtkTextIter iter;
         p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
         gint offset = p_gtk_text_iter_get_offset(&iter);
-        if (first == NULL || offset < first_offset || (offset == first_offset && compare_places(&line->place, &first->place) > 0)) {
-            first = line;
+        if (!any || offset < first_offset) {
             first_offset = offset;
+            any = TRUE;
         }
+    }
+    if (!any) {
+        return NULL;
+    }
+    line_mark *latest = latest_at(state, first_offset, NULL);
+    gboolean came_there = FALSE;
+    if (state->live_mark != NULL) {
+        GtkTextIter live;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &live, state->live_mark);
+        came_there = p_gtk_text_iter_get_offset(&live) <= first_offset;
     }
     // the line shown there keeps its mark too, as Pidgin may yet trim it away
-    line_mark *shown = first;
-    for (line_mark *before = first; before != NULL;) {
-        line_mark *next = NULL;
-        for (guint i = 0; i < state->lines->len; i++) {
-            line_mark *line = g_ptr_array_index(state->lines, i);
-            GtkTextIter iter;
-            p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
-            if (p_gtk_text_iter_get_offset(&iter) == first_offset && compare_places(&line->place, &before->place) < 0 &&
-                (next == NULL || compare_places(&line->place, &next->place) > 0)) {
-                next = line;
-            }
-        }
-        before = next != NULL && next->taken_out ? next : NULL;
-        if (before != NULL) {
-            first = before;
-        }
+    line_mark *shown = came_there ? NULL : latest;
+    line_mark *first = shown;
+    for (line_mark *next = came_there ? latest : latest_at(state, first_offset, &shown->place); next != NULL && next->taken_out;
+         next = latest_at(state, first_offset, &next->place)) {
+        first = next;
     }
-    for (guint i = 0; first != NULL && i < state->lines->len;) {
+    for (guint i = 0; i < state->lines->len;) {
         line_mark *line = g_ptr_array_index(state->lines, i);
         GtkTextIter iter;
         p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);

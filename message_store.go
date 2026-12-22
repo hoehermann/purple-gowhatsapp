@@ -232,38 +232,50 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
  * read back over the new one, the message still known as edited (log_edit) for the conversation
  * filled from the logs; the notice's place, when it comes, is kept instead.
  */
+// called between reading a message to edit and writing it back: for tests to change it meanwhile
+var store_edit_read func(id types.MessageID)
+
 func (handler *Handler) store_edit(id types.MessageID, text string) {
 	store := handler.message_db()
 	if store == nil {
 		return
 	}
-	// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
-	var chat, parts string
-	if store.db.QueryRow(`SELECT chat, parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&chat, &parts) != nil || chat == "" {
-		return
+	// read again if changed meanwhile, by its logged text dropped: the edit made on what is there now
+	for attempt := 0; attempt < 3; attempt++ {
+		// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
+		var chat, parts string
+		if store.db.QueryRow(`SELECT chat, parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&chat, &parts) != nil || chat == "" {
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(parts)
+		if err != nil {
+			return
+		}
+		var message waE2E.Message
+		if proto.Unmarshal(data, &message) != nil {
+			return
+		}
+		// a caption added to a medium which had none too
+		with_text(&message, text)
+		edited, err := proto.Marshal(&message)
+		if err != nil {
+			return
+		}
+		if store_edit_read != nil {
+			store_edit_read(id)
+		}
+		// not over what was stored meanwhile: a deletion, or a text dropped
+		result, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 1 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4`,
+			store.owner, id, base64.StdEncoding.EncodeToString(edited), parts)
+		if err != nil {
+			handler.log.Errorf("Failed to keep the edit of message %s: %v", id, err)
+			return
+		}
+		if n, _ := result.RowsAffected(); n != 0 {
+			return
+		}
 	}
-	data, err := base64.StdEncoding.DecodeString(parts)
-	if err != nil {
-		return
-	}
-	var message waE2E.Message
-	if proto.Unmarshal(data, &message) != nil {
-		return
-	}
-	// a caption added to a medium which had none too
-	with_text(&message, text)
-	edited, err := proto.Marshal(&message)
-	if err != nil {
-		return
-	}
-	// not over what was stored meanwhile: a deletion, or another edit
-	result, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 1 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4`,
-		store.owner, id, base64.StdEncoding.EncodeToString(edited), parts)
-	if err != nil {
-		handler.log.Errorf("Failed to keep the edit of message %s: %v", id, err)
-	} else if n, _ := result.RowsAffected(); n == 0 {
-		handler.log.Infof("Edit of message %s not kept: it was changed meanwhile.", id)
-	}
+	handler.log.Warnf("Edit of message %s not kept: it kept changing meanwhile.", id)
 }
 
 // how a message was deleted, as the store keeps it
