@@ -29,6 +29,7 @@
 
 * `discard-old-messages` bool  
   If set to true (default: false), messages older than the connection will be discarded.  
+  Note: A message discarded is not shown, but is still kept in the database (see `message-cache-size`), with its text, as no log has it, so that a reply to it can quote it.  
   Note: This is implemented without time-zone information. This might not work as expected when chatting with someone in a different time-zone.
 
 * `handle-images` string choice  

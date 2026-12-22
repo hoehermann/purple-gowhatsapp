@@ -177,9 +177,9 @@ func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID
 }
 
 /*
- * The text dropped from a message kept, Pidgin's log having it: only where the line of the log
- * gives back the very text the message has, not altered (a reply's quote, a link's preview, the ID
- * shown, Pidgin's plain-text logger dropping the marks), else kept.
+ * The text dropped from a message kept, Pidgin's log having it: only where the line of the log, or
+ * the notice of its latest edit, gives back the very text the message has, not altered (a reply's
+ * quote, a link's preview, the ID shown, Pidgin's plain-text logger dropping the marks), else kept.
  */
 func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID) {
 	var parts, log_path string
@@ -187,7 +187,7 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 	var log_edit int
 	err := store.db.QueryRow(`SELECT parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
 		store.owner, id).Scan(&parts, &log_path, &log_end, &log_edit)
-	if err != nil || parts == "" || log_path == "" || log_edit != 0 {
+	if err != nil || parts == "" || log_path == "" {
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
@@ -199,7 +199,7 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 		return
 	}
 	text := message_text(&message)
-	if text == "" || logged_text(log_path, log_end, false, id) != text {
+	if text == "" || logged_text(log_path, log_end, log_edit != 0, id) != text {
 		return
 	}
 	stripped, err := proto.Marshal(without_text(&message))
@@ -211,16 +211,19 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 }
 
 /*
- * An edit's new text kept where the message's text still is, as with no log to have it; where it
- * was dropped, the log's notice of the edit has the new one.
+ * An edit's new text kept, the message's text dropped or not: the log's notice of the edit may
+ * never come (logging turned off since), and once it does, the text is dropped again (see
+ * strip_logged_text). Where the log had the text before, no longer: forgotten, so that it is not
+ * read back over the new one; the notice's place, when it comes, is kept instead.
  */
 func (handler *Handler) store_edit(id types.MessageID, text string) {
 	store := handler.message_db()
 	if store == nil {
 		return
 	}
-	var parts string
-	if store.db.QueryRow(`SELECT parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&parts) != nil || parts == "" {
+	// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
+	var chat, parts string
+	if store.db.QueryRow(`SELECT chat, parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&chat, &parts) != nil || chat == "" {
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
@@ -228,15 +231,17 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 		return
 	}
 	var message waE2E.Message
-	if proto.Unmarshal(data, &message) != nil || message_text(&message) == "" {
+	if proto.Unmarshal(data, &message) != nil {
 		return
 	}
-	set_message_text(&message, text)
+	// a caption added to a medium which had none too
+	with_text(&message, text)
 	edited, err := proto.Marshal(&message)
 	if err != nil {
 		return
 	}
-	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id, base64.StdEncoding.EncodeToString(edited))
+	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 0 WHERE account = $1 AND message_id = $2 AND deleted = 0`,
+		store.owner, id, base64.StdEncoding.EncodeToString(edited))
 }
 
 // how a message was deleted, as the store keeps it

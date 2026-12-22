@@ -16,9 +16,14 @@ import (
 
 // as the C part tells where a line is logged (gowhatsapp_go_message_logged), without cgo
 func gowhatsapp_store_logged_go(handler *Handler, id string, path string, end int64) {
+	gowhatsapp_store_logged_edit_go(handler, id, path, end, 0)
+}
+
+// the same, for an edit's notice too
+func gowhatsapp_store_logged_edit_go(handler *Handler, id string, path string, end int64, edit int) {
 	store := handler.message_db()
-	store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, 0)
-		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = 0`, store.owner, id, path, end)
+	store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = excluded.log_edit`, store.owner, id, path, end, edit)
 	handler.strip_logged_text(store, id)
 }
 
@@ -151,5 +156,52 @@ func TestDeletionKept(t *testing.T) {
 	handler.handle_delete_for_me(types.NewJID("120363000000000000", types.GroupServer), "ALL")
 	if deleted("ALL") != deleted_for_all {
 		t.Errorf("deleted for everyone became deleted for us by the phone's own deletion")
+	}
+}
+
+func TestEditKept(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	path, ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message PLAIN-->`,
+		`<span style="font-size: smaller">(10:01:00)</span><b> A Z edited the message from 10:00:00: <!--gowhatsapp-text-->друге<!--gowhatsapp-edit PLAIN--></b>`,
+	)
+	read_back := func(id string) string {
+		if m := handler.stored_message(id); m != nil {
+			return message_text(&m.Message)
+		}
+		return "(none)"
+	}
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "PLAIN", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "PLAIN", path, ends[0])
+	if got := stored_text(t, store, "PLAIN"); got != "" {
+		t.Fatalf("PLAIN: text %q kept, the log having it", got)
+	}
+	// edited with no notice logged (logging off since): the new text kept, not the old line's read back
+	handler.store_edit("PLAIN", "третє")
+	if got := read_back("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, no notice: read back %q", got)
+	}
+	// edited, its notice logged then: dropped again, read back from the notice
+	handler.store_edit("PLAIN", "друге")
+	gowhatsapp_store_logged_edit_go(handler, "PLAIN", path, ends[1], 1)
+	if got := stored_text(t, store, "PLAIN"); got != "" {
+		t.Errorf("PLAIN: edited text %q kept, the notice having it", got)
+	}
+	if got := read_back("PLAIN"); got != "друге" {
+		t.Errorf("PLAIN edited, notice logged: read back %q", got)
+	}
+	// a picture without a caption given one
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}, "IMAGE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("IMAGE", "підпис")
+	if got := read_back("IMAGE"); got != "підпис" {
+		t.Errorf("IMAGE: caption read back %q", got)
+	}
+	// deleted: nothing written back
+	handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, "GONE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_deleted("GONE")
+	handler.store_edit("GONE", "стало")
+	if got := stored_text(t, store, "GONE"); got != "" {
+		t.Errorf("GONE: deleted, yet %q written back", got)
 	}
 }

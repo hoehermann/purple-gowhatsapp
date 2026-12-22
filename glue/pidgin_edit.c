@@ -1211,6 +1211,7 @@ typedef struct {
 typedef struct {
     GtkTextMark *mark;
     log_place place;
+    gboolean taken_out; // its message deleted for us, as the store has it: not shown
 } line_mark;
 
 typedef struct {
@@ -1494,6 +1495,7 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray *placed = g_ptr_array_new(); // each one's line mark, the last one written
     GHashTable *edited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (guint n = 0; n < lines->len; n++) {
         guint i = newest_first_order ? lines->len - 1 - n : n;
@@ -1502,6 +1504,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         char *id = write_logged_line(conv, imhtml, state, g_ptr_array_index(lines, i), at, !first || break_before_first ? "<br>" : NULL, last && break_after_last ? "<br>" : NULL, image_ids, edited);
         if (id != NULL) {
             g_ptr_array_add(ids, id);
+            g_ptr_array_add(placed, g_ptr_array_index(state->lines, state->lines->len - 1));
         }
     }
     /*
@@ -1531,7 +1534,9 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
             gboolean keep = deleted == 1 && gowhatsapp_keeps_deleted(account, chat_of(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT);
             gowhatsapp_pidgin_delete_message(conv, g_ptr_array_index(ids, i), keep);
             if (!keep) {
-                // gone, with nothing to put reactions under
+                // gone, with nothing to put reactions under, nor to read the logs on from
+                ((line_mark *)g_ptr_array_index(placed, i))->taken_out = TRUE;
+                g_ptr_array_remove_index(placed, i);
                 g_ptr_array_remove_index(ids, i--);
             }
         }
@@ -1545,6 +1550,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         }
     }
     g_ptr_array_free(ids, TRUE);
+    g_ptr_array_free(placed, TRUE);
     // GtkIMHtml holds its own references by now
     for (guint i = 0; i < image_ids->len; i++) {
         purple_imgstore_unref_by_id(g_array_index(image_ids, int, i));
@@ -1641,7 +1647,9 @@ static gint trim_window(PurpleConversation *conv) {
 
 /*
  * The first line read back, by its mark: of those where the text starts, as Pidgin trimming it
- * leaves the marks of the lines it took out there, the latest, the others forgotten
+ * leaves the marks of the lines it took out there, the latest, the others forgotten; or, those just
+ * before it having been taken out (deleted for us), the earliest of them, which need no reading
+ * again (else a run of them as long as what is read at once would be read again and again)
  */
 static line_mark *first_line(history_state *state) {
     line_mark *first = NULL;
@@ -1654,6 +1662,22 @@ static line_mark *first_line(history_state *state) {
         if (first == NULL || offset < first_offset || (offset == first_offset && compare_places(&line->place, &first->place) > 0)) {
             first = line;
             first_offset = offset;
+        }
+    }
+    for (line_mark *before = first; before != NULL;) {
+        line_mark *next = NULL;
+        for (guint i = 0; i < state->lines->len; i++) {
+            line_mark *line = g_ptr_array_index(state->lines, i);
+            GtkTextIter iter;
+            p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+            if (p_gtk_text_iter_get_offset(&iter) == first_offset && compare_places(&line->place, &before->place) < 0 &&
+                (next == NULL || compare_places(&line->place, &next->place) > 0)) {
+                next = line;
+            }
+        }
+        before = next != NULL && next->taken_out ? next : NULL;
+        if (before != NULL) {
+            first = before;
         }
     }
     for (guint i = 0; first != NULL && i < state->lines->len;) {
@@ -1784,6 +1808,10 @@ static gboolean load_earlier(gpointer data) {
     line_mark *first = first_line(state);
     const log_place *from = first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
+    GtkTextIter had;
+    p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &had);
+    gint length = p_gtk_text_iter_get_offset(&had);
+    gboolean none_shown = FALSE;
     if (lines->len > 0) {
         GtkTextBuffer *buffer = imhtml->text_buffer;
         GtkTextIter top;
@@ -1803,6 +1831,18 @@ static gboolean load_earlier(gpointer data) {
             }
         }
         g_slist_free(at_top);
+        /*
+         * all of them taken out, as deleted for us: the line break after them too, which was put
+         * there for the line before which they went (the lines to read on from are told by their
+         * marks, see first_line)
+         */
+        GtkTextIter grown;
+        p_gtk_text_buffer_get_end_iter(buffer, &grown);
+        none_shown = p_gtk_text_iter_get_offset(&grown) - length <= 1;
+        if (none_shown && p_gtk_text_iter_get_offset(&old_top) == 1) {
+            p_gtk_text_buffer_get_iter_at_offset(buffer, &top, 0);
+            p_gtk_imhtml_delete(imhtml, &top, &old_top);
+        }
         trim_end(imhtml, state, trim_window(conv));
         p_gtk_text_view_scroll_to_mark((GtkTextView *)imhtml, kept, 0, TRUE, 0, 0);
         p_gtk_text_buffer_delete_mark(buffer, at);
@@ -1810,6 +1850,10 @@ static gboolean load_earlier(gpointer data) {
         purple_debug_info(GOWHATSAPP_NAME, "Filled the conversation with %s with %u earlier lines of its log.\n", purple_conversation_get_name(conv), lines->len);
     }
     g_ptr_array_free(lines, TRUE);
+    // nothing come to scroll by: the earlier ones at once
+    if (none_shown && state->idle == 0) {
+        state->idle = g_idle_add(load_earlier, conv);
+    }
     return FALSE;
 }
 
