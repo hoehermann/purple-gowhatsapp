@@ -481,8 +481,11 @@ var group_fetches = map[*Handler]*group_fetch{}
  */
 func (handler *Handler) watch_groups() {
 	group_kinds_mutex.Lock()
-	watched := group_watchers[handler]
-	group_watchers[handler] = true
+	// a connection closed meanwhile is not to be held by the watchers
+	watched := group_watchers[handler] || handler.groupsClosed
+	if !watched {
+		group_watchers[handler] = true
+	}
 	group_kinds_mutex.Unlock()
 	if watched {
 		return
