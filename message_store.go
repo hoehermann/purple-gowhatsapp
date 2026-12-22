@@ -389,7 +389,8 @@ func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
 	var log_path string
 	var log_end int64
 	var log_edit int
-	if store.db.QueryRow(`SELECT log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+	// none of a message deleted since
+	if store.db.QueryRow(`SELECT log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
 		store.owner, C.GoString(id)).Scan(&log_path, &log_end, &log_edit) != nil || log_edit == 0 || log_path == "" {
 		return nil
 	}

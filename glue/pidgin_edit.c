@@ -1435,9 +1435,8 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         // a message deleted since keeps no text in its edit's notice either
         gboolean deleted = gowhatsapp_go_message_deleted(purple_conversation_get_account(conv), edited_id) != 0;
         if (deleted || gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
-            if (!deleted) {
-                g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
-            }
+            // a deleted one too, so that its edit is not made from the store below either
+            g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
