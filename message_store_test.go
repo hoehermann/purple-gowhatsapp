@@ -182,6 +182,15 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("PLAIN"); got != "третє" {
 		t.Errorf("PLAIN edited, no notice: read back %q", got)
 	}
+	// and known as edited, for the conversation filled from the logs
+	if got := handler.edited_text("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, no notice: edited text %q", got)
+	}
+	// a strip read before the edit came does not take its text
+	gowhatsapp_store_logged_go(handler, "PLAIN", path, ends[0])
+	if got := read_back("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, the old line logged again: read back %q", got)
+	}
 	// edited, its notice logged then: dropped again, read back from the notice
 	handler.store_edit("PLAIN", "друге")
 	gowhatsapp_store_logged_edit_go(handler, "PLAIN", path, ends[1], 1)
@@ -190,6 +199,9 @@ func TestEditKept(t *testing.T) {
 	}
 	if got := read_back("PLAIN"); got != "друге" {
 		t.Errorf("PLAIN edited, notice logged: read back %q", got)
+	}
+	if got := handler.edited_text("PLAIN"); got != "друге" {
+		t.Errorf("PLAIN edited, notice logged: edited text %q", got)
 	}
 	// a picture without a caption given one
 	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}, "IMAGE", chat, chat, types.MessageSource{Chat: chat}, time.Now())

@@ -1436,8 +1436,9 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         // a message deleted since keeps no text in its edit's notice either
         gboolean deleted = gowhatsapp_go_message_deleted(purple_conversation_get_account(conv), edited_id) != 0;
         if (deleted || gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
-            // a deleted one too, so that its edit is not made from the store below either
-            g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
+            // a deleted one too (with no text), so that its edit is not made from the store below
+            // either; else the text made, for a later edit to be made from there (see write_lines)
+            g_hash_table_insert(edited, g_strdup(edited_id), deleted ? NULL : plain_text(new_text));
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
@@ -1496,7 +1497,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
     GPtrArray *placed = g_ptr_array_new(); // each one's line mark, the last one written
-    GHashTable *edited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GHashTable *edited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     for (guint n = 0; n < lines->len; n++) {
         guint i = newest_first_order ? lines->len - 1 - n : n;
         gboolean first = n == 0;
@@ -1508,17 +1509,23 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         }
     }
     /*
-     * The messages edited since, whose edit's notice was not among these lines (it is newer, and
-     * was written already, the message not yet): the edit made where the message is, as the store
-     * of messages has it
+     * The messages edited since, whose latest edit's notice was not among these lines (it is newer,
+     * and was written already, the message not yet; or none was logged): the edit made where the
+     * message is, as the store of messages has it, unless that is the text made already
      */
     for (guint i = 0; i < ids->len; i++) {
-        if (g_hash_table_lookup_extended(edited, g_ptr_array_index(ids, i), NULL, NULL)) {
+        gpointer made = NULL;
+        gboolean found = g_hash_table_lookup_extended(edited, g_ptr_array_index(ids, i), NULL, &made);
+        if (found && made == NULL) {
             continue;
         }
         char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), g_ptr_array_index(ids, i));
         if (text != NULL) {
-            gowhatsapp_pidgin_write_edit(conv, g_ptr_array_index(ids, i), text);
+            char *plain = plain_text(text);
+            if (!found || strcmp(plain, made) != 0) {
+                gowhatsapp_pidgin_write_edit(conv, g_ptr_array_index(ids, i), text);
+            }
+            g_free(plain);
             g_free(text);
         }
     }
@@ -1664,6 +1671,8 @@ static line_mark *first_line(history_state *state) {
             first_offset = offset;
         }
     }
+    // the line shown there keeps its mark too, as Pidgin may yet trim it away
+    line_mark *shown = first;
     for (line_mark *before = first; before != NULL;) {
         line_mark *next = NULL;
         for (guint i = 0; i < state->lines->len; i++) {
@@ -1684,7 +1693,7 @@ static line_mark *first_line(history_state *state) {
         line_mark *line = g_ptr_array_index(state->lines, i);
         GtkTextIter iter;
         p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
-        if (line != first && p_gtk_text_iter_get_offset(&iter) == first_offset) {
+        if (line != first && line != shown && p_gtk_text_iter_get_offset(&iter) == first_offset) {
             delete_line_mark(state, line);
         } else {
             i++;

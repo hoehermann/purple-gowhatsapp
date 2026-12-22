@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"html"
 	"io"
 	"os"
 	"strings"
@@ -95,6 +94,10 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		failed := 0
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
+			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
+			if handler.stored_since(cached.ID) {
+				continue
+			}
 			// with their text, as they have no line in the log known yet
 			if !handler.store_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp) {
 				failed++
@@ -109,6 +112,17 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			handler.log.Infof("Read %d cached messages from %s into the database.", len(handler.cachedMessages), old_file)
 		}
 	}
+}
+
+// whether the store has a message whole, or as deleted
+func (handler *Handler) stored_since(id types.MessageID) bool {
+	store := handler.message_db()
+	if store == nil {
+		return false
+	}
+	var chat string
+	var deleted int
+	return store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &deleted) == nil && (chat != "" || deleted != 0)
 }
 
 // the message without its text, which Pidgin's log has
@@ -206,15 +220,17 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 	if err != nil {
 		return
 	}
-	// not one deleted meanwhile, whose parts are gone
-	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id, base64.StdEncoding.EncodeToString(stripped))
+	// not one deleted meanwhile, whose parts are gone, nor one edited meanwhile, its new text not logged yet
+	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4 AND log_path = $5 AND log_end = $6 AND log_edit = $7`,
+		store.owner, id, base64.StdEncoding.EncodeToString(stripped), parts, log_path, log_end, log_edit)
 }
 
 /*
  * An edit's new text kept, the message's text dropped or not: the log's notice of the edit may
  * never come (logging turned off since), and once it does, the text is dropped again (see
  * strip_logged_text). Where the log had the text before, no longer: forgotten, so that it is not
- * read back over the new one; the notice's place, when it comes, is kept instead.
+ * read back over the new one, the message still known as edited (log_edit) for the conversation
+ * filled from the logs; the notice's place, when it comes, is kept instead.
  */
 func (handler *Handler) store_edit(id types.MessageID, text string) {
 	store := handler.message_db()
@@ -240,8 +256,14 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 	if err != nil {
 		return
 	}
-	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 0 WHERE account = $1 AND message_id = $2 AND deleted = 0`,
-		store.owner, id, base64.StdEncoding.EncodeToString(edited))
+	// not over what was stored meanwhile: a deletion, or another edit
+	result, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 1 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4`,
+		store.owner, id, base64.StdEncoding.EncodeToString(edited), parts)
+	if err != nil {
+		handler.log.Errorf("Failed to keep the edit of message %s: %v", id, err)
+	} else if n, _ := result.RowsAffected(); n == 0 {
+		handler.log.Infof("Edit of message %s not kept: it was changed meanwhile.", id)
+	}
 }
 
 // how a message was deleted, as the store keeps it
@@ -377,9 +399,9 @@ func logged_text(path string, end int64, edit bool, id string) string {
 }
 
 /*
- * The text of a message as last edited, from its edit's notice in the log, for the conversation
- * filled from the logs to show the edit where the message is (NULL if not edited, or not known).
- * The caller frees it.
+ * The text of a message as last edited, from its edit's notice in the log, or as kept where no
+ * notice was logged (yet), for the conversation filled from the logs to show the edit where the
+ * message is (NULL if not edited, or not known), as the notice has it. The caller frees it.
  */
 //export gowhatsapp_go_edited_text
 func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
@@ -387,23 +409,39 @@ func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
 	if !ok {
 		return nil
 	}
-	store := handler.message_db()
-	if store == nil {
-		return nil
-	}
-	var log_path string
-	var log_end int64
-	var log_edit int
-	// none of a message deleted since
-	if store.db.QueryRow(`SELECT log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
-		store.owner, C.GoString(id)).Scan(&log_path, &log_end, &log_edit) != nil || log_edit == 0 || log_path == "" {
-		return nil
-	}
-	text := logged_text(log_path, log_end, true, C.GoString(id))
+	text := handler.edited_text(C.GoString(id))
 	if text == "" {
 		return nil
 	}
-	return C.CString(html.EscapeString(text))
+	return C.CString(escape_text(text))
+}
+
+// the text as last edited, in WhatsApp's marks: "" if not edited, or not known
+func (handler *Handler) edited_text(id types.MessageID) string {
+	store := handler.message_db()
+	if store == nil {
+		return ""
+	}
+	var parts, log_path string
+	var log_end int64
+	var log_edit int
+	// none of a message deleted since
+	if store.db.QueryRow(`SELECT parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
+		store.owner, id).Scan(&parts, &log_path, &log_end, &log_edit) != nil || log_edit == 0 {
+		return ""
+	}
+	if log_path != "" {
+		return logged_text(log_path, log_end, true, id)
+	}
+	data, err := base64.StdEncoding.DecodeString(parts)
+	if err != nil {
+		return ""
+	}
+	var message waE2E.Message
+	if proto.Unmarshal(data, &message) != nil {
+		return ""
+	}
+	return message_text(&message)
 }
 
 // a message not in memory, from the store: with its text from the log; nil if not kept, or deleted
