@@ -1892,12 +1892,27 @@ static gboolean load_earlier(gpointer data) {
         // where the view was: the line at the top, after what goes in above it
         GtkTextMark *kept = p_gtk_text_buffer_create_mark(buffer, NULL, &top, FALSE);
         GtkTextMark *at = p_gtk_text_buffer_create_mark(buffer, NULL, &top, FALSE);
+        // a message's own marks there held at the end meanwhile, so that its parts in what goes in
+        // are told by them as earlier ones, as they are
+        GtkTextIter end;
+        p_gtk_text_buffer_get_end_iter(buffer, &end);
+        for (GSList *m = at_top; m != NULL; m = m->next) {
+            const char *name = p_gtk_text_mark_get_name(m->data);
+            if (name != NULL && g_str_has_prefix(name, "gowhatsapp-")) {
+                p_gtk_text_buffer_move_mark(buffer, m->data, &end);
+            }
+        }
         write_lines(conv, imhtml, state, lines, TRUE, at, FALSE, TRUE);
         GtkTextIter old_top;
         p_gtk_text_buffer_get_iter_at_mark(buffer, &old_top, kept);
+        p_gtk_text_buffer_get_end_iter(buffer, &end);
         for (GSList *m = at_top; m != NULL; m = m->next) {
             const char *name = p_gtk_text_mark_get_name(m->data);
-            if (line_mark_of(m->data) != NULL || m->data == state->live_mark || (name != NULL && g_str_has_prefix(name, "gowhatsapp-"))) {
+            gboolean ours = name != NULL && g_str_has_prefix(name, "gowhatsapp-");
+            GtkTextIter held;
+            p_gtk_text_buffer_get_iter_at_mark(buffer, &held, m->data);
+            // one of ours moved meanwhile, as a part's first mark, stays where it was moved to
+            if (line_mark_of(m->data) != NULL || m->data == state->live_mark || (ours && p_gtk_text_iter_compare(&held, &end) == 0)) {
                 p_gtk_text_buffer_move_mark(buffer, m->data, &old_top);
             }
         }

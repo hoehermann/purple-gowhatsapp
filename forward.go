@@ -509,13 +509,10 @@ func (handler *Handler) watch_groups() {
 const learn_groups_tries = 4
 const learn_groups_pause = 30 * time.Second
 
-// the connections closed, which learn nothing more of their groups; each kept only until its account connects anew
-var groups_closed = map[*Handler]bool{}
-
 func (handler *Handler) learn_groups() {
 	group_kinds_mutex.Lock()
 	// a connection closed before this began: its successor is the learner
-	if groups_closed[handler] {
+	if handler.groupsClosed {
 		group_kinds_mutex.Unlock()
 		return
 	}
@@ -599,13 +596,7 @@ func (handler *Handler) forget_groups() {
 	if group_learners[handler.account] == handler {
 		delete(group_learners, handler.account)
 	}
-	// the account's connections closed before this one are not to start anything any more either
-	for closed := range groups_closed {
-		if closed.account == handler.account {
-			delete(groups_closed, closed)
-		}
-	}
-	groups_closed[handler] = true
+	handler.groupsClosed = true
 }
 
 // how many members' names a group's line shows, before "and N more"
