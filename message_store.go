@@ -206,7 +206,37 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 	if err != nil {
 		return
 	}
-	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2`, store.owner, id, base64.StdEncoding.EncodeToString(stripped))
+	// not one deleted meanwhile, whose parts are gone
+	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id, base64.StdEncoding.EncodeToString(stripped))
+}
+
+/*
+ * An edit's new text kept where the message's text still is, as with no log to have it; where it
+ * was dropped, the log's notice of the edit has the new one.
+ */
+func (handler *Handler) store_edit(id types.MessageID, text string) {
+	store := handler.message_db()
+	if store == nil {
+		return
+	}
+	var parts string
+	if store.db.QueryRow(`SELECT parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&parts) != nil || parts == "" {
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(parts)
+	if err != nil {
+		return
+	}
+	var message waE2E.Message
+	if proto.Unmarshal(data, &message) != nil || message_text(&message) == "" {
+		return
+	}
+	set_message_text(&message, text)
+	edited, err := proto.Marshal(&message)
+	if err != nil {
+		return
+	}
+	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id, base64.StdEncoding.EncodeToString(edited))
 }
 
 // how a message was deleted, as the store keeps it

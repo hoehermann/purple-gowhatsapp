@@ -86,6 +86,7 @@ func (handler *Handler) show_edit(chat types.JID, isGroup bool, sender types.JID
 		original = cached_message.Timestamp
 		set_message_text(&cached_message.Message, message_text(edited))
 	}
+	handler.store_edit(id, message_text(edited))
 	purple_display_edit(handler.account, chat.ToNonAD().String(), isGroup, sender.ToNonAD().String(), pushName, timestamp, original, escape_text(text), id)
 }
 
