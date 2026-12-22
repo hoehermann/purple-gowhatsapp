@@ -52,11 +52,8 @@ func (handler *Handler) prepare_reply(chat types.JID, text string) (bool, *Cache
 	parts := strings.Split(text, " ")
 	if len(parts) >= 3 && (parts[0] == "?reply" || parts[0] == "?r") {
 		cached_message := handler.lookup_cached_message_by_id(parts[1])
-		// only one of this chat: a quote from another one is not to go here
-		if cached_message != nil && cached_message.Chat.ToNonAD() != chat.ToNonAD() {
-			cached_message = nil
-		}
-		if cached_message == nil {
+		if cached_message == nil || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
+			// a message of another chat is none to answer here
 			cached_message = handler.lookup_cached_message_by_substring(chat, parts[1])
 		}
 		text = strings.Join(parts[2:], " ")
