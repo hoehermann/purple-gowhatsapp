@@ -25,7 +25,7 @@
   
 * `message-cache-size` int  
   Stores a number (default: 0) of messages in local volatile memory. Cached messages are used to provide context when displaying reactions, deleted messages, quoting the message while replying to a specific message and voting in polls. See the [notes](./NOTES.md) for details on how to use the reply feature.  
-  Note: Cached messages are persisted to the purple home directory as `username.json`.
+  Note: Every message is also kept in the account's database (the one `database-address` names), whatever this number, so that it can still be reacted to, replied to or voted in later. Its text is taken out where Pidgin's log has it; without logging, the text stays in the database. A `username.json` an earlier version wrote is read in once and renamed `username.json.imported`.
 
 * `discard-old-messages` bool  
   If set to true (default: false), messages older than the connection will be discarded.  

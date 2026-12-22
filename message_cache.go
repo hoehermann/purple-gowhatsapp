@@ -84,7 +84,7 @@ func (handler *Handler) lookup_cached_message_by_id(id string) *CachedMessage {
  */
 func (handler *Handler) lookup_cached_poll(chat types.JID, reference string) *CachedMessage {
 	cached_message := handler.lookup_cached_message_by_id(reference)
-	if cached_message != nil && GetAnyPollCreationMessage(&cached_message.Message) != nil {
+	if cached_message != nil && cached_message.Chat.ToNonAD() == chat.ToNonAD() && GetAnyPollCreationMessage(&cached_message.Message) != nil {
 		return cached_message
 	}
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {

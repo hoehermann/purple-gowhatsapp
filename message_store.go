@@ -78,6 +78,10 @@ func (handler *Handler) message_db() *message_db {
 func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	if _, err := db.Exec(messages_schema); err != nil {
 		handler.log.Errorf("Failed to make the table of messages: %v", err)
+		// nor is a database bound before, as one the account used to log in with, used any more
+		message_dbs.Lock()
+		delete(message_dbs.stores, handler.account)
+		message_dbs.Unlock()
 		return
 	}
 	message_dbs.Lock()
