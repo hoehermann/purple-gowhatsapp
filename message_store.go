@@ -99,6 +99,13 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	message_dbs.Lock()
 	message_dbs.stores[handler.account] = &message_db{db: db, owner: handler.username}
 	message_dbs.Unlock()
+	// the order goes on from the latest kept, the clock set back since notwithstanding
+	var top sql.NullInt64
+	if err := db.QueryRow(`SELECT MAX(seq) FROM gowhatsapp_messages`).Scan(&top); err != nil {
+		handler.log.Errorf("Failed to read the order of messages kept: %v", err)
+	} else if top.Valid {
+		raise_seq(top.Int64)
+	}
 	if _, err := os.Stat(old_file); err == nil {
 		// a file not read whole is kept, for another try
 		if !handler.LoadCachedMessages(old_file) {
@@ -120,8 +127,9 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				skipped = append(skipped, i)
 				continue
 			}
-			// with their text, as they have no line in the log known yet
-			if !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, true) {
+			// with their text, as they have no line in the log known yet; in the order of the file, the
+			// same on each try, before those that came since (see next_seq)
+			if !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, int64(i+1), true) {
 				failed++
 			}
 		}
@@ -140,8 +148,18 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	}
 }
 
-// The order messages came in, across restarts: the time, in nanoseconds, made to grow
+// The order messages came in, across restarts: the time, in nanoseconds, made to grow, past the
+// latest kept too (see open_message_store)
 var last_seq atomic.Int64
+
+func raise_seq(floor int64) {
+	for {
+		last := last_seq.Load()
+		if floor <= last || last_seq.CompareAndSwap(last, floor) {
+			return
+		}
+	}
+}
 
 func next_seq() int64 {
 	for {
@@ -215,11 +233,11 @@ func with_text(parts *waE2E.Message, text string) {
  * quote too), the text stays here. Whether it was kept.
  */
 func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time) bool {
-	return handler.keep_message(message, id, chat, sender, source, timestamp, false)
+	return handler.keep_message(message, id, chat, sender, source, timestamp, next_seq(), false)
 }
 
 // The same; one read in from the old cache file only where the store has it by its log at most, not whole nor as deleted
-func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time, imported bool) bool {
+func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time, seq int64, imported bool) bool {
 	store := handler.message_db()
 	if store == nil || message == nil {
 		return false
@@ -238,7 +256,7 @@ func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID,
 		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts,
 			seq = CASE WHEN gowhatsapp_messages.seq = 0 THEN excluded.seq ELSE gowhatsapp_messages.seq END
 		WHERE gowhatsapp_messages.deleted = 0 AND ($8 = 0 OR gowhatsapp_messages.chat = '')`,
-		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new, next_seq())
+		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new, seq)
 	if err != nil {
 		handler.log.Errorf("Failed to keep message %s: %v", id, err)
 		return false

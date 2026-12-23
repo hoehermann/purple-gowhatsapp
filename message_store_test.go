@@ -412,13 +412,13 @@ func TestImportRetryKeepsNewer(t *testing.T) {
 		}
 	}
 	// the write itself keeps one stored whole, its lookup notwithstanding (as when that failed)
-	handler.keep_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), true)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), 1, true)
 	if got := handler.edited_text_only("OLD"); got != "новий" {
 		t.Errorf("OLD: read in over the store's, edited text %q", got)
 	}
 	// and fills one known only by its log
 	gowhatsapp_store_logged_go(handler, "LOGGED", "/nonexistent.html", 10)
-	handler.keep_message(&waE2E.Message{Conversation: proto.String("записаний")}, "LOGGED", chat, chat, types.MessageSource{Chat: chat}, time.Now(), true)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("записаний")}, "LOGGED", chat, chat, types.MessageSource{Chat: chat}, time.Now(), 2, true)
 	if got := stored_text(t, store, "LOGGED"); got != "записаний" {
 		t.Errorf("LOGGED: read in, text %q", got)
 	}
@@ -515,5 +515,48 @@ func TestSeqAdded(t *testing.T) {
 	handler.open_message_store(db, filepath.Join(t.TempDir(), "none.json"))
 	if handler.message_db() == nil {
 		t.Fatal("no store opened again")
+	}
+}
+
+// The old cache file read in again, a newer message of the same second read in by the try before:
+// the older one, read in now, is ordered before it all the same
+func TestImportOrder(t *testing.T) {
+	handler, store := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 10 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	same := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.cachedMessages = []CachedMessage{
+		{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+		{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+	}
+	// read in by the try before, the older one failed
+	newer := &handler.cachedMessages[1]
+	handler.keep_message(&newer.Message, newer.ID, chat, chat, types.MessageSource{Chat: chat}, same, 2, true)
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	handler.cachedMessages = nil
+	if m := handler.lookup_cached_message_by_substring(chat, "груша"); m == nil || m.ID != "NEWER" {
+		got := "(none)"
+		if m != nil {
+			got = m.ID
+		}
+		t.Errorf("found %s, not NEWER", got)
+	}
+}
+
+// The clock set back before a restart: the order goes on from the latest kept
+func TestSeqFloor(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	ahead := time.Now().Add(time.Hour).UnixNano()
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("з майбутнього")}, "AHEAD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), ahead, false)
+	last_seq.Store(0) // a new process
+	handler.open_message_store(store.db, filepath.Join(t.TempDir(), "none.json"))
+	if seq := next_seq(); seq <= ahead {
+		t.Errorf("next %d, not after %d", seq, ahead)
 	}
 }
