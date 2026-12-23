@@ -398,10 +398,21 @@ static char *tint_background(GtkWidget *widget, guint16 red, guint16 green, guin
 #undef MIX
 }
 
+// The words of HTML as mark_changes takes the new text's: each tag a break between them, dropped,
+// not purple_markup_strip_html's, which writes a link as "text (URL)"
 static char *plain_text(const char *html) {
-    char *stripped = purple_markup_strip_html(html);
-    char *text = purple_unescape_html(stripped);
-    g_free(stripped);
+    GString *stripped = g_string_sized_new(strlen(html));
+    for (const char *p = html; *p;) {
+        if (*p == '<') {
+            const char *end = strchr(p, '>');
+            p = end != NULL ? end + 1 : p + strlen(p);
+            g_string_append_c(stripped, ' ');
+        } else {
+            g_string_append_c(stripped, *p++);
+        }
+    }
+    char *text = purple_unescape_html(stripped->str);
+    g_string_free(stripped, TRUE);
     return text;
 }
 
@@ -1211,6 +1222,7 @@ typedef struct {
 typedef struct {
     GtkTextMark *mark;
     log_place place;
+    gboolean taken_out; // its message deleted for us, as the store has it: not shown
 } line_mark;
 
 typedef struct {
@@ -1221,6 +1233,9 @@ typedef struct {
     gboolean stops_short;
     log_place end;          // the first line not shown, where it stops short
     guint idle;
+    gboolean cut;           // Pidgin's trim of its scrollback ended inside a line read back, the rest of it at the top
+    gboolean reread;        // that line taken out: the logs read on from before where it was followed
+    log_place after_cut;    // (see take_out_cut)
     gboolean asked_phone;   // past the oldest log, the phone was asked for what came before
     time_t awaiting_phone;  // since when its answer is awaited; 0 if answered
     guint64 phone_token;    // the request awaited, as the Go part counts them
@@ -1407,6 +1422,60 @@ static GPtrArray *take_newer(PurpleConversation *conv, const log_place *from, gu
     return taken;
 }
 
+// The text of an edit's HTML, to tell edits apart by: a line break kept as one, other tags spaces
+static char *edit_text(const char *html) {
+    GString *text = g_string_sized_new(strlen(html));
+    for (const char *p = html; *p;) {
+        if (*p == '<') {
+            gboolean line_break = g_ascii_strncasecmp(p + 1, "br", 2) == 0 && !g_ascii_isalnum(p[3]);
+            const char *end = strchr(p, '>');
+            p = end != NULL ? end + 1 : p + strlen(p);
+            g_string_append_c(text, line_break ? '\n' : ' ');
+        } else {
+            g_string_append_c(text, *p++);
+        }
+    }
+    char *plain = purple_unescape_html(text->str);
+    g_string_free(text, TRUE);
+    return plain;
+}
+
+/*
+ * An edit's text by its shape: each run of white space as the line breaks in it, as many, or, with
+ * none, as one space between words (none at either end)
+ */
+static char *text_shape(const char *text) {
+    GString *shape = g_string_sized_new(strlen(text));
+    while (*text != '\0') {
+        if (!g_ascii_isspace(*text)) {
+            g_string_append_c(shape, *text++);
+            continue;
+        }
+        guint breaks = 0;
+        while (g_ascii_isspace(*text)) {
+            breaks += *text++ == '\n';
+        }
+        if (breaks > 0) {
+            for (guint i = 0; i < breaks; i++) {
+                g_string_append_c(shape, '\n');
+            }
+        } else if (shape->len > 0 && *text != '\0') {
+            g_string_append_c(shape, ' ');
+        }
+    }
+    return g_string_free(shape, FALSE);
+}
+
+// Whether two texts of edits are the same, words and line breaks (where and how many), however spaced
+static gboolean same_text(const char *a, const char *b) {
+    char *a_shape = text_shape(a);
+    char *b_shape = text_shape(b);
+    gboolean same = strcmp(a_shape, b_shape) == 0;
+    g_free(a_shape);
+    g_free(b_shape);
+    return same;
+}
+
 /*
  * A line of the log written at the mark (of right gravity, so after what goes in), with a line
  * break before it or after it, its marks set where the log says which message it is, and its
@@ -1435,8 +1504,12 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         char *edited_id = g_strndup(edit + strlen(GOWHATSAPP_EDIT_MARKER_START), edit_end - edit - strlen(GOWHATSAPP_EDIT_MARKER_START));
         char *new_text = g_strndup(text + strlen(GOWHATSAPP_TEXT_MARKER), edit - text - strlen(GOWHATSAPP_TEXT_MARKER));
         char *rest = edit_end + strlen(GOWHATSAPP_LOG_MARKER_END);
-        if (gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
-            g_hash_table_insert(edited, g_strdup(edited_id), GINT_TO_POINTER(TRUE)); // g_hash_table_add: GLib 2.32
+        // a message deleted since keeps no text in its edit's notice either
+        gboolean deleted = gowhatsapp_go_message_deleted(purple_conversation_get_account(conv), edited_id) != 0;
+        if (deleted || gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
+            // a deleted one too (with no text), so that its edit is not made from the store below
+            // either; else the text made, for a later edit to be made from there (see write_lines)
+            g_hash_table_insert(edited, g_strdup(edited_id), deleted ? NULL : edit_text(new_text));
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
@@ -1494,7 +1567,8 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
-    GHashTable *edited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GPtrArray *placed = g_ptr_array_new(); // each one's line mark, the last one written
+    GHashTable *edited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     for (guint n = 0; n < lines->len; n++) {
         guint i = newest_first_order ? lines->len - 1 - n : n;
         gboolean first = n == 0;
@@ -1502,23 +1576,48 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         char *id = write_logged_line(conv, imhtml, state, g_ptr_array_index(lines, i), at, !first || break_before_first ? "<br>" : NULL, last && break_after_last ? "<br>" : NULL, image_ids, edited);
         if (id != NULL) {
             g_ptr_array_add(ids, id);
+            g_ptr_array_add(placed, g_ptr_array_index(state->lines, state->lines->len - 1));
         }
     }
     /*
-     * The messages edited since, whose edit's notice was not among these lines (it is newer, and
-     * was written already, the message not yet): the edit made where the message is, as the store
-     * of messages has it
+     * The messages edited since, whose latest edit's notice was not among these lines (it is newer,
+     * and was written already, the message not yet; or none was logged): the edit made where the
+     * message is, as the store of messages has it, unless that is the text made already
      */
+    GPtrArray *reconciled = g_ptr_array_new();
+    GHashTable *marked_here = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint i = 0; i < ids->len; i++) {
-        if (g_hash_table_lookup_extended(edited, g_ptr_array_index(ids, i), NULL, NULL)) {
+        g_ptr_array_add(reconciled, g_ptr_array_index(ids, i));
+        g_hash_table_add(marked_here, g_ptr_array_index(ids, i));
+    }
+    // and those shown before, which notices among them edited (to an older edit, it may be)
+    GHashTableIter each;
+    gpointer key, value;
+    g_hash_table_iter_init(&each, edited);
+    while (g_hash_table_iter_next(&each, &key, &value)) {
+        if (value != NULL && !g_hash_table_contains(marked_here, key) && get_mark(imhtml->text_buffer, MARK_START, key) != NULL) {
+            g_ptr_array_add(reconciled, key);
+        }
+    }
+    for (guint i = 0; i < reconciled->len; i++) {
+        const char *id = g_ptr_array_index(reconciled, i);
+        gpointer made = NULL;
+        gboolean found = g_hash_table_lookup_extended(edited, id, NULL, &made);
+        if (found && made == NULL) {
             continue;
         }
-        char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), g_ptr_array_index(ids, i));
+        char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), (char *)id);
         if (text != NULL) {
-            gowhatsapp_pidgin_write_edit(conv, g_ptr_array_index(ids, i), text);
+            char *plain = edit_text(text);
+            if (!found || !same_text(plain, made)) {
+                gowhatsapp_pidgin_write_edit(conv, id, text);
+            }
+            g_free(plain);
             g_free(text);
         }
     }
+    g_ptr_array_free(reconciled, TRUE);
+    g_hash_table_destroy(marked_here);
     g_hash_table_destroy(edited);
     /*
      * The messages deleted since they were logged, as the store of messages has them: struck out
@@ -1531,7 +1630,9 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
             gboolean keep = deleted == 1 && gowhatsapp_keeps_deleted(account, chat_of(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT);
             gowhatsapp_pidgin_delete_message(conv, g_ptr_array_index(ids, i), keep);
             if (!keep) {
-                // gone, with nothing to put reactions under
+                // gone, with nothing to put reactions under, nor to read the logs on from
+                ((line_mark *)g_ptr_array_index(placed, i))->taken_out = TRUE;
+                g_ptr_array_remove_index(placed, i);
                 g_ptr_array_remove_index(ids, i--);
             }
         }
@@ -1545,6 +1646,7 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         }
     }
     g_ptr_array_free(ids, TRUE);
+    g_ptr_array_free(placed, TRUE);
     // GtkIMHtml holds its own references by now
     for (guint i = 0; i < image_ids->len; i++) {
         purple_imgstore_unref_by_id(g_array_index(image_ids, int, i));
@@ -1639,28 +1741,160 @@ static gint trim_window(PurpleConversation *conv) {
     return replayable ? window_lines() : 0;
 }
 
-/*
- * The first line read back, by its mark: of those where the text starts, as Pidgin trimming it
- * leaves the marks of the lines it took out there, the latest, the others forgotten
- */
-static line_mark *first_line(history_state *state) {
-    line_mark *first = NULL;
-    gint first_offset = 0;
+// Of the marks at the offset, the latest before the place (of all, with none)
+static line_mark *latest_at(history_state *state, gint offset, const log_place *before) {
+    line_mark *latest = NULL;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+        if (p_gtk_text_iter_get_offset(&iter) == offset && (before == NULL || compare_places(&line->place, before) < 0) &&
+            (latest == NULL || compare_places(&line->place, &latest->place) > 0)) {
+            latest = line;
+        }
+    }
+    return latest;
+}
+
+// Where the first of the lines read back starts, by their marks: FALSE if none is marked
+static gboolean top_offset(history_state *state, gint *top) {
+    gboolean any = FALSE;
     for (guint i = 0; i < state->lines->len; i++) {
         line_mark *line = g_ptr_array_index(state->lines, i);
         GtkTextIter iter;
         p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
         gint offset = p_gtk_text_iter_get_offset(&iter);
-        if (first == NULL || offset < first_offset || (offset == first_offset && compare_places(&line->place, &first->place) > 0)) {
-            first = line;
-            first_offset = offset;
+        if (!any || offset < *top) {
+            *top = offset;
+            any = TRUE;
         }
     }
-    for (guint i = 0; first != NULL && i < state->lines->len;) {
+    return any;
+}
+
+/*
+ * Pidgin trims its scrollback by lines of the buffer, which may cut into a message of several: once
+ * it has (the marks of lines read back it took out left at the top), the line shown at the top,
+ * read back, is taken out, to be read back whole with those before it; one it did not cut into
+ * shows the same again. Up to where the next line starts, with the line break before that.
+ */
+static gboolean take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state) {
+    // known cut so as Pidgin trimmed (see trimming), as when the line at the top was the only one it cut
+    gboolean trimmed = state->cut;
+    // known now, unless it cannot be read back yet
+    state->cut = FALSE;
+    gint top;
+    if (!top_offset(state, &top)) {
+        return TRUE;
+    }
+    gint live = G_MAXINT;
+    if (state->live_mark != NULL) {
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, state->live_mark);
+        live = p_gtk_text_iter_get_offset(&iter);
+    }
+    // what came as it did shown at the top: nothing of it to read back
+    if (live <= top) {
+        return TRUE;
+    }
+    line_mark *shown = latest_at(state, top, NULL);
+    gint next = G_MAXINT;
+    for (guint i = 0; i < state->lines->len; i++) {
         line_mark *line = g_ptr_array_index(state->lines, i);
         GtkTextIter iter;
         p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
-        if (line != first && p_gtk_text_iter_get_offset(&iter) == first_offset) {
+        gint offset = p_gtk_text_iter_get_offset(&iter);
+        if (offset == top && line != shown && !line->taken_out) {
+            trimmed = TRUE;
+        } else if (offset > top && offset < next) {
+            next = offset;
+        }
+    }
+    if (shown == NULL || shown->taken_out || !trimmed) {
+        return TRUE;
+    }
+    /*
+     * read back first, from the line after it in the logs: the rest of it is kept, should the log
+     * fail to give it (the line after: the earliest marked after it, else what came as it did, or
+     * where it stops short)
+     */
+    const log_place *after = NULL;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        if (compare_places(&line->place, &shown->place) > 0 && (after == NULL || compare_places(&line->place, after) < 0)) {
+            after = &line->place;
+        }
+    }
+    if (after == NULL) {
+        after = state->live_mark != NULL ? &state->live : state->stops_short ? &state->end : NULL;
+    }
+    GPtrArray *again = after != NULL ? take_older(conv, after, 1) : NULL;
+    gboolean readable = again != NULL && again->len == 1 && compare_places(&((const taken_line *)g_ptr_array_index(again, 0))->place, &shown->place) == 0;
+    if (again != NULL) {
+        g_ptr_array_free(again, TRUE);
+    }
+    if (!readable) {
+        // tried again as it is scrolled up again, nothing read on meanwhile; given up with its log gone
+        gboolean gone = shown->place.path == NULL || !g_file_test(shown->place.path, G_FILE_TEST_EXISTS);
+        purple_debug_warning(GOWHATSAPP_NAME, "The line cut at the top of the conversation with %s is not read back: left as it is%s.\n", purple_conversation_get_name(conv), gone ? ", its log gone" : " for now");
+        state->cut = !gone;
+        return gone;
+    }
+    GtkTextIter from, to;
+    p_gtk_text_buffer_get_iter_at_offset(state->buffer, &from, top);
+    if (live <= next) {
+        // what came as it did starts with a line break of its own, after the mark
+        p_gtk_text_buffer_get_iter_at_offset(state->buffer, &to, live);
+        if (p_gtk_text_iter_get_char(&to) == '\n') {
+            p_gtk_text_iter_forward_char(&to);
+        }
+    } else if (next != G_MAXINT) {
+        p_gtk_text_buffer_get_iter_at_offset(state->buffer, &to, next);
+    } else {
+        p_gtk_text_buffer_get_end_iter(state->buffer, &to);
+    }
+    // read on from the line after it, which reads it again: not from a line taken out above it (see first_line)
+    state->reread = TRUE;
+    set_place(&state->after_cut, after->path, after->line);
+    delete_line_mark(state, shown);
+    p_gtk_imhtml_delete(imhtml, &from, &to);
+    return TRUE;
+}
+
+/*
+ * The first line read back, by its mark. The marks of the lines Pidgin trims away (its own
+ * scrollback) stay where the text starts now, as do those of the lines taken out (deleted for us).
+ * Of the marks there, the latest is of the line shown there, unless what is shown there came as it
+ * did (the mark of where that starts there too, the lines read back all trimmed away). The logs are
+ * read on from before the line shown; or, those just before it having been taken out, from before
+ * the earliest of them, which need no reading again (else a run of them as long as what is read at
+ * once would be read again and again); a line trimmed away is never passed over so. NULL: read on
+ * from before what came as it did (lines of it trimmed away have no marks to read them back by).
+ */
+static line_mark *first_line(history_state *state) {
+    gint first_offset;
+    if (!top_offset(state, &first_offset)) {
+        return NULL;
+    }
+    line_mark *latest = latest_at(state, first_offset, NULL);
+    gboolean came_there = FALSE;
+    if (state->live_mark != NULL) {
+        GtkTextIter live;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &live, state->live_mark);
+        came_there = p_gtk_text_iter_get_offset(&live) <= first_offset;
+    }
+    // the line shown there keeps its mark too, as Pidgin may yet trim it away
+    line_mark *shown = came_there ? NULL : latest;
+    line_mark *first = shown;
+    for (line_mark *next = came_there ? latest : latest_at(state, first_offset, &shown->place); next != NULL && next->taken_out;
+         next = latest_at(state, first_offset, &next->place)) {
+        first = next;
+    }
+    for (guint i = 0; i < state->lines->len;) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+        if (line != first && line != shown && p_gtk_text_iter_get_offset(&iter) == first_offset) {
             delete_line_mark(state, line);
         } else {
             i++;
@@ -2066,6 +2300,45 @@ void gowhatsapp_pidgin_history_forget(PurpleAccount *account) {
     g_free(prefix);
 }
 
+/*
+ * The marks of the messages Pidgin trimmed away (its own scrollback), left at the top with nothing
+ * between the start and the end of each: taken out, with the text it was last edited to, so that
+ * such a message read back is marked again, and made as the store of messages has it (see
+ * write_lines), compared with the text read back
+ */
+static void forget_trimmed(GtkTextBuffer *buffer, const GtkTextIter *top) {
+    GPtrArray *gone = g_ptr_array_new_with_free_func(g_free);
+    GSList *marks = p_gtk_text_iter_get_marks(top);
+    for (GSList *m = marks; m != NULL; m = m->next) {
+        const char *name = p_gtk_text_mark_get_name(m->data);
+        if (name != NULL && g_str_has_prefix(name, MARK_START)) {
+            const char *id = name + strlen(MARK_START);
+            GtkTextMark *end = get_mark(buffer, MARK_END, id);
+            GtkTextIter at;
+            if (end != NULL) {
+                p_gtk_text_buffer_get_iter_at_mark(buffer, &at, end);
+                if (p_gtk_text_iter_compare(&at, top) <= 0) {
+                    g_ptr_array_add(gone, g_strdup(id));
+                }
+            }
+        }
+    }
+    g_slist_free(marks);
+    const char *kinds[] = {MARK_FIRST, MARK_START, MARK_BODY, MARK_END, MARK_REACTIONS, NULL};
+    for (guint i = 0; i < gone->len; i++) {
+        for (const char **kind = kinds; *kind != NULL; kind++) {
+            GtkTextMark *mark = get_mark(buffer, *kind, g_ptr_array_index(gone, i));
+            if (mark != NULL) {
+                p_gtk_text_buffer_delete_mark(buffer, mark);
+            }
+        }
+        char *key = g_strconcat(EDITED_KEY, (char *)g_ptr_array_index(gone, i), NULL);
+        g_object_set_data(G_OBJECT(buffer), key, NULL);
+        g_free(key);
+    }
+    g_ptr_array_free(gone, TRUE);
+}
+
 static gboolean load_earlier(gpointer data) {
     PurpleConversation *conv = data;
     GtkIMHtml *imhtml;
@@ -2082,13 +2355,29 @@ static gboolean load_earlier(gpointer data) {
         }
         return FALSE;
     }
+    // logged out: not before it logs in again, which a scroll then asks for
+    if (!gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
+        return FALSE;
+    }
+    if (!take_out_cut(conv, imhtml, state)) {
+        return FALSE;
+    }
     line_mark *first = first_line(state);
-    const log_place *from = first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
+    const log_place *from = state->reread ? &state->after_cut : first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
+    // the line taken out read back, or read from there again as it is scrolled up again
+    if (lines->len > 0) {
+        state->reread = FALSE;
+    }
+    GtkTextIter had;
+    p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &had);
+    gint length = p_gtk_text_iter_get_offset(&had);
+    gboolean none_shown = FALSE;
     if (lines->len > 0) {
         GtkTextBuffer *buffer = imhtml->text_buffer;
         GtkTextIter top;
         p_gtk_text_buffer_get_iter_at_offset(buffer, &top, 0);
+        forget_trimmed(buffer, &top);
         // marks of left gravity at the top would stay before what goes in: moved after it
         GSList *at_top = p_gtk_text_iter_get_marks(&top);
         // where the view was: the line at the top, after what goes in above it
@@ -2104,6 +2393,18 @@ static gboolean load_earlier(gpointer data) {
             }
         }
         g_slist_free(at_top);
+        /*
+         * all of them taken out, as deleted for us: the line break after them too, which was put
+         * there for the line before which they went (the lines to read on from are told by their
+         * marks, see first_line)
+         */
+        GtkTextIter grown;
+        p_gtk_text_buffer_get_end_iter(buffer, &grown);
+        none_shown = p_gtk_text_iter_get_offset(&grown) - length <= 1;
+        if (none_shown && p_gtk_text_iter_get_offset(&old_top) == 1) {
+            p_gtk_text_buffer_get_iter_at_offset(buffer, &top, 0);
+            p_gtk_imhtml_delete(imhtml, &top, &old_top);
+        }
         trim_end(imhtml, state, trim_window(conv));
         p_gtk_text_view_scroll_to_mark((GtkTextView *)imhtml, kept, 0, TRUE, 0, 0);
         p_gtk_text_buffer_delete_mark(buffer, at);
@@ -2114,6 +2415,10 @@ static gboolean load_earlier(gpointer data) {
         ask_phone(conv, state);
     }
     g_ptr_array_free(lines, TRUE);
+    // nothing come to scroll by: the earlier ones at once
+    if (none_shown && state->idle == 0) {
+        state->idle = g_idle_add(load_earlier, conv);
+    }
     return FALSE;
 }
 
@@ -2160,7 +2465,7 @@ static gboolean load_later(gpointer data) {
         return FALSE;
     }
     state->idle = 0;
-    if (state->stops_short) {
+    if (state->stops_short && gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
         write_later(imhtml, state, conv, LATER_LINES, TRUE);
     }
     return FALSE;
@@ -2267,11 +2572,15 @@ static void history_state_free(gpointer data) {
     g_ptr_array_free(state->lines, TRUE);
     g_free(state->live.path);
     g_free(state->end.path);
+    g_free(state->after_cut.path);
     g_free(state);
 }
 
 // The newest lines of the logs written at the end, what comes shown after them
 static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversation *conv) {
+    // filled anew (see history_hides): a cut and a place to read on from were of the lines gone
+    state->cut = FALSE;
+    state->reread = FALSE;
     log_place after = {NULL, 0};
     GPtrArray *paths = list_logs(conv);
     if (paths->len > 0) {
@@ -2301,9 +2610,71 @@ static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversat
     g_ptr_array_free(lines, TRUE);
 }
 
+// Whether the logs end with the marked notice of a chat cleared, after which they are taken
+// while Pidgin writes into a conversation of ours: what it takes off the top then is its scrollback trimmed
+static gboolean pidgin_writes = FALSE;
+
+// Pidgin about to write into a conversation, none having stopped it (connected to be the last asked)
+static gboolean pidgin_writing(PurpleAccount *account, const char *who, char **message, PurpleConversation *conv, PurpleMessageFlags flags) {
+    pidgin_writes = is_ours(conv);
+    return FALSE;
+}
+
+// Pidgin done writing (connected to be the first told, before the marks are set)
+static void pidgin_wrote(PurpleAccount *account, const char *who, char *message, PurpleConversation *conv, PurpleMessageFlags flags) {
+    pidgin_writes = FALSE;
+}
+
+/*
+ * Pidgin trimming its scrollback as it writes, by lines of the buffer, from the top: whether it
+ * ends inside a line read back (no line's mark where it ends), the rest of which is then shown at
+ * the top (see take_out_cut). The data is the conversation's GtkIMHtml.
+ */
+static void trimming(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end, gpointer data) {
+    history_state *state = g_object_get_data(G_OBJECT(data), HISTORY_KEY);
+    if (state == NULL || !pidgin_writes || p_gtk_text_iter_get_offset(start) != 0) {
+        return;
+    }
+    gboolean at_line = FALSE;
+    GSList *marks = p_gtk_text_iter_get_marks(end);
+    for (GSList *m = marks; m != NULL; m = m->next) {
+        at_line |= line_mark_of(m->data) != NULL || m->data == state->live_mark;
+    }
+    g_slist_free(marks);
+    state->cut = !at_line;
+}
+
+#define TRIMS_KEY "gowhatsapp-trims"
+
+// Pidgin's trims of the conversation watched, once: no more once the GtkIMHtml is gone
+static void watch_trims(GtkIMHtml *imhtml) {
+    if (g_object_get_data(G_OBJECT(imhtml), TRIMS_KEY) == NULL) {
+        g_signal_connect_object(imhtml->text_buffer, "delete-range", G_CALLBACK(trimming), imhtml, 0);
+        g_object_set_data(G_OBJECT(imhtml), TRIMS_KEY, GINT_TO_POINTER(TRUE));
+    }
+}
+
+static gboolean cleared_logged(PurpleConversation *conv) {
+    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
+        return FALSE;
+    }
+    log_place after = {NULL, 0};
+    GPtrArray *paths = list_logs(conv);
+    if (paths->len > 0) {
+        set_place(&after, g_ptr_array_index(paths, paths->len - 1), G_MAXINT);
+    }
+    g_ptr_array_free(paths, TRUE);
+    GPtrArray *lines = take_older(conv, &after, 1);
+    gboolean logged = lines->len > 0 && strstr(((const taken_line *)g_ptr_array_index(lines, 0))->html, GOWHATSAPP_CLEARED_MARKER) != NULL;
+    g_ptr_array_free(lines, TRUE);
+    g_free(after.path);
+    return logged;
+}
+
 /*
  * The conversation emptied, as a chat cleared on another device: filled anew from the logs, which
- * by now end with the notice of it, marked, and so give that only.
+ * by now end with the notice of it, marked, and so give that only; left empty where they do not
+ * (not logged as HTML, or the log failed), as they would give all before it.
  */
 void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     GtkIMHtml *imhtml = get_imhtml(conv);
@@ -2315,16 +2686,20 @@ void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     while (old != NULL && old->lines->len > 0) {
         delete_line_mark(old, g_ptr_array_index(old->lines, old->lines->len - 1));
     }
+    if (old != NULL && old->live_mark != NULL) {
+        p_gtk_text_buffer_delete_mark(old->buffer, old->live_mark);
+        old->live_mark = NULL;
+    }
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
     history_state *state = g_new0(history_state, 1);
     state->buffer = imhtml->text_buffer;
     state->lines = g_ptr_array_new_with_free_func(line_mark_free);
-    // logged, the notice is the logs' last line, after which they are taken; not, it is left empty
-    if (purple_conversation_is_logging(conv)) {
+    if (cleared_logged(conv)) {
         fill_newest(imhtml, state, conv);
     }
     // the earlier state goes with it
     g_object_set_data_full(G_OBJECT(imhtml), HISTORY_KEY, state, history_state_free);
+    watch_trims(imhtml);
 }
 
 static void fill_history(PurpleConversation *conv) {
@@ -2337,6 +2712,7 @@ static void fill_history(PurpleConversation *conv) {
     state->lines = g_ptr_array_new_with_free_func(line_mark_free);
     fill_newest(imhtml, state, conv);
     g_object_set_data_full(G_OBJECT(imhtml), HISTORY_KEY, state, history_state_free);
+    watch_trims(imhtml);
     /*
      * Opened at its newest: GtkIMHtml scrolls to what comes only from the bottom, which a window
      * still being laid out is not at, so that it showed the top of the lines written. Scrolled
@@ -2367,6 +2743,11 @@ static gboolean connect_signals(gpointer plugin) {
     purple_signal_connect(handle, "displayed-im-msg", plugin, PURPLE_CALLBACK(displayed_message), NULL);
     purple_signal_connect(handle, "displayed-chat-msg", plugin, PURPLE_CALLBACK(displayed_message), NULL);
     purple_signal_connect(purple_conversations_get_handle(), "conversation-created", plugin, PURPLE_CALLBACK(conversation_created), NULL);
+    // around Pidgin's writing, its trims within (see trimming)
+    purple_signal_connect_priority(handle, "displaying-im-msg", plugin, PURPLE_CALLBACK(pidgin_writing), NULL, PURPLE_SIGNAL_PRIORITY_HIGHEST);
+    purple_signal_connect_priority(handle, "displaying-chat-msg", plugin, PURPLE_CALLBACK(pidgin_writing), NULL, PURPLE_SIGNAL_PRIORITY_HIGHEST);
+    purple_signal_connect_priority(handle, "displayed-im-msg", plugin, PURPLE_CALLBACK(pidgin_wrote), NULL, PURPLE_SIGNAL_PRIORITY_LOWEST);
+    purple_signal_connect_priority(handle, "displayed-chat-msg", plugin, PURPLE_CALLBACK(pidgin_wrote), NULL, PURPLE_SIGNAL_PRIORITY_LOWEST);
     popup_signal = g_signal_lookup("populate-popup", p_gtk_text_view_get_type());
     popup_hook = popup_signal ? g_signal_add_emission_hook(popup_signal, 0, populating_popup, NULL, NULL) : 0;
     return FALSE;

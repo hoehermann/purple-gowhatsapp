@@ -6,15 +6,16 @@ package main
 import "C"
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"html"
 	"io"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -31,12 +32,14 @@ import (
  * message:
  *
  *   gowhatsapp_messages(account, message_id, chat, sender, source, sent, parts, log_path, log_end,
- *                       log_edit, deleted)
+ *                       log_edit, deleted, seq)
  *
  * source the whatsmeow MessageSource (JSON), parts the message, its text dropped once logged (protobuf, in
  * base64, as SQLite and PostgreSQL name binary columns differently), log_end where the line ends
  * in the log, log_edit whether it is an edit's notice, which has the new text, deleted whether
- * deleted, for everyone (1) or for us (2): no more to be acted on.
+ * deleted, for everyone (1) or for us (2): no more to be acted on. seq orders the messages as they
+ * came in, as the cache did, which a word is looked up by (see stored_in_chat): 0 for one known by
+ * its log or its deletion only, or kept before the order was.
  *
  * The messages since the account came on are kept in memory too (the message cache), with their
  * text, as before; one not there is read from here.
@@ -53,12 +56,15 @@ const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 	log_end    BIGINT NOT NULL DEFAULT 0,
 	log_edit   INTEGER NOT NULL DEFAULT 0,
 	deleted    INTEGER NOT NULL DEFAULT 0,
+	seq        BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY (account, message_id)
 )`
 
 type message_db struct {
 	db    *sql.DB
 	owner string
+	floor sync.Mutex
+	known bool // whether the order goes on from the latest kept yet (see store_message)
 }
 
 var message_dbs = struct {
@@ -79,30 +85,160 @@ func (handler *Handler) message_db() *message_db {
 func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	if _, err := db.Exec(messages_schema); err != nil {
 		handler.log.Errorf("Failed to make the table of messages: %v", err)
+		// nor is a database bound before, as one the account used to log in with, used any more
+		message_dbs.Lock()
+		delete(message_dbs.stores, handler.account)
+		message_dbs.Unlock()
 		return
 	}
+	// a table made before its rows had their order: given it, 0 for those in it
+	if rows, err := db.Query(`SELECT seq FROM gowhatsapp_messages WHERE 1 = 0`); err == nil {
+		rows.Close()
+	} else if _, err := db.Exec(`ALTER TABLE gowhatsapp_messages ADD COLUMN seq BIGINT NOT NULL DEFAULT 0`); err != nil {
+		handler.log.Errorf("Failed to add the order of messages to their table: %v", err)
+		message_dbs.Lock()
+		delete(message_dbs.stores, handler.account)
+		message_dbs.Unlock()
+		return
+	}
+	store := &message_db{db: db, owner: handler.username}
 	message_dbs.Lock()
-	message_dbs.stores[handler.account] = &message_db{db: db, owner: handler.username}
+	message_dbs.stores[handler.account] = store
 	message_dbs.Unlock()
+	// the order goes on from the latest kept, the clock set back since notwithstanding; else read
+	// before a message is kept (see store_message)
+	if err := store.read_floor(); err != nil {
+		handler.log.Errorf("Failed to read the order of messages kept: %v", err)
+	}
 	if _, err := os.Stat(old_file); err == nil {
-		handler.LoadCachedMessages(old_file)
+		// a file not read whole is kept, for another try
+		if !handler.LoadCachedMessages(old_file) {
+			return
+		}
 		failed := 0
+		read := len(handler.cachedMessages)
+		// those found by a word among the messages kept, as many as the cache holds (see
+		// stored_in_chat), else in the cache, in the order of the file, as before
+		by_word := stored_lookup_limit(handler) > 0
+		dropped := []int{}
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
-			// with their text, as they have no line in the log known yet
-			if !handler.store_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp) {
+			// in the order of the file, the same on each try, before those that came since
+			seq := int64(i + 1)
+			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
+			stored, err := handler.stored_since(cached.ID)
+			switch {
+			case err != nil:
+				// not known: tried again with the file, neither its copy nor the store's taken for it till then
+				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
 				failed++
+			case stored:
+				// its place in the order the file's too, which an earlier revision's try made the time it was read in
+				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
+					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
+					failed++
+				}
+				// not looked up by a word among those kept: the store's copy (edited since, say) in the
+				// cache, in its place in the file; one deleted since, or not kept whole, not
+				if !by_word {
+					fresh, err := handler.stored_copy(cached.ID)
+					if err != nil {
+						// the file's copy kept, in the cache and in the file, for another try
+						handler.log.Errorf("Failed to read message %s back from the database: %v", cached.ID, err)
+						failed++
+						continue
+					}
+					if fresh != nil {
+						cached.Chat, cached.Sender, cached.Source, cached.Timestamp = fresh.Chat, fresh.Sender, fresh.Source, fresh.Timestamp
+						proto.Reset(&cached.Message)
+						proto.Merge(&cached.Message, &fresh.Message)
+						continue
+					}
+				}
+			// with their text, as they have no line in the log known yet
+			case !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, seq, true):
+				failed++
+				// found in the cache till read in by another try; by a word, in its order among those
+				// kept, where a word is looked up among them (see find_in_chat)
+				cached.seq, cached.pending = seq, by_word
+				continue
+			case !by_word:
+				continue
 			}
+			// the store's copy looked up, by its ID or a word, in its order among the messages kept since
+			dropped = append(dropped, i)
+		}
+		for i := len(dropped) - 1; i >= 0; i-- {
+			handler.cachedMessages = append(handler.cachedMessages[:dropped[i]], handler.cachedMessages[dropped[i]+1:]...)
 		}
 		if failed > 0 {
 			// the file kept, read in again next time; those read in already are not doubled
-			handler.log.Errorf("Failed to read %d of the %d cached messages from %s into the database: it is kept for another try.", failed, len(handler.cachedMessages), old_file)
+			handler.log.Errorf("Failed to read %d of the %d cached messages from %s into the database: it is kept for another try.", failed, read, old_file)
 		} else if err := os.Rename(old_file, old_file+".imported"); err != nil {
 			handler.log.Errorf("Failed to rename %s once read: %v", old_file, err)
 		} else {
-			handler.log.Infof("Read %d cached messages from %s into the database.", len(handler.cachedMessages), old_file)
+			handler.log.Infof("Read %d cached messages from %s into the database.", read, old_file)
 		}
 	}
+}
+
+// The order messages came in, across restarts: the time, in nanoseconds, made to grow, past the
+// latest kept too (see read_floor)
+var last_seq atomic.Int64
+
+// the order to go on from the latest kept, once, the clock set back since notwithstanding
+func (store *message_db) read_floor() error {
+	store.floor.Lock()
+	defer store.floor.Unlock()
+	if store.known {
+		return nil
+	}
+	var top sql.NullInt64
+	if err := store.db.QueryRow(`SELECT MAX(seq) FROM gowhatsapp_messages`).Scan(&top); err != nil {
+		return err
+	}
+	if top.Valid {
+		raise_seq(top.Int64)
+	}
+	store.known = true
+	return nil
+}
+
+func raise_seq(floor int64) {
+	for {
+		last := last_seq.Load()
+		if floor <= last || last_seq.CompareAndSwap(last, floor) {
+			return
+		}
+	}
+}
+
+func next_seq() int64 {
+	for {
+		last := last_seq.Load()
+		seq := time.Now().UnixNano()
+		if seq <= last {
+			seq = last + 1
+		}
+		if last_seq.CompareAndSwap(last, seq) {
+			return seq
+		}
+	}
+}
+
+// whether the store has a message whole, or as deleted; an error if that is not known
+func (handler *Handler) stored_since(id types.MessageID) (bool, error) {
+	store := handler.message_db()
+	if store == nil {
+		return false, nil
+	}
+	var chat string
+	var deleted int
+	err := store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &deleted)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil && (chat != "" || deleted != 0), err
 }
 
 // the message without its text, which Pidgin's log has
@@ -150,6 +286,20 @@ func with_text(parts *waE2E.Message, text string) {
  */
 func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time) bool {
 	store := handler.message_db()
+	if store == nil {
+		return false
+	}
+	// not ordered before those kept already: as the database fails, not kept now either
+	if err := store.read_floor(); err != nil {
+		handler.log.Errorf("Failed to keep message %s, the order of those kept not read: %v", id, err)
+		return false
+	}
+	return handler.keep_message(message, id, chat, sender, source, timestamp, next_seq(), false)
+}
+
+// The same; one read in from the old cache file only where the store has it by its log at most, not whole nor as deleted
+func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time, seq int64, imported bool) bool {
+	store := handler.message_db()
 	if store == nil || message == nil {
 		return false
 	}
@@ -158,9 +308,16 @@ func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID
 		return false
 	}
 	source_json, _ := json.Marshal(source)
-	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts`,
-		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data))
+	only_new := 0
+	if imported {
+		only_new = 1
+	}
+	// its place in the order as it first came, kept as it is kept again
+	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts, seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $9)
+		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts,
+			seq = CASE WHEN gowhatsapp_messages.seq = 0 THEN excluded.seq ELSE gowhatsapp_messages.seq END
+		WHERE gowhatsapp_messages.deleted = 0 AND ($8 = 0 OR gowhatsapp_messages.chat = '')`,
+		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new, seq)
 	if err != nil {
 		handler.log.Errorf("Failed to keep message %s: %v", id, err)
 		return false
@@ -171,9 +328,9 @@ func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID
 }
 
 /*
- * The text dropped from a message kept, Pidgin's log having it: only where the line of the log
- * gives back the very text the message has, not altered (a reply's quote, a link's preview, the ID
- * shown, Pidgin's plain-text logger dropping the marks), else kept.
+ * The text dropped from a message kept, Pidgin's log having it: only where the line of the log, or
+ * the notice of its latest edit, gives back the very text the message has, not altered (a reply's
+ * quote, a link's preview, the ID shown, Pidgin's plain-text logger dropping the marks), else kept.
  */
 func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID) {
 	var parts, log_path string
@@ -181,7 +338,7 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 	var log_edit int
 	err := store.db.QueryRow(`SELECT parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
 		store.owner, id).Scan(&parts, &log_path, &log_end, &log_edit)
-	if err != nil || parts == "" || log_path == "" || log_edit != 0 {
+	if err != nil || parts == "" || log_path == "" {
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
@@ -193,14 +350,96 @@ func (handler *Handler) strip_logged_text(store *message_db, id types.MessageID)
 		return
 	}
 	text := message_text(&message)
-	if text == "" || logged_text(log_path, log_end, false, id) != text {
+	if text == "" || logged_text(log_path, log_end, log_edit != 0, id) != text {
 		return
 	}
 	stripped, err := proto.Marshal(without_text(&message))
 	if err != nil {
 		return
 	}
-	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2`, store.owner, id, base64.StdEncoding.EncodeToString(stripped))
+	// not one deleted meanwhile, whose parts are gone, nor one edited meanwhile, its new text not logged yet
+	store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4 AND log_path = $5 AND log_end = $6 AND log_edit = $7`,
+		store.owner, id, base64.StdEncoding.EncodeToString(stripped), parts, log_path, log_end, log_edit)
+}
+
+/*
+ * An edit's new text kept, the message's text dropped or not: the log's notice of the edit may
+ * never come (logging turned off since), and once it does, the text is dropped again (see
+ * strip_logged_text). Where the log had the text before, no longer: forgotten, so that it is not
+ * read back over the new one, the message still known as edited (log_edit) for the conversation
+ * filled from the logs; the notice's place, when it comes, is kept instead.
+ */
+// called between reading a message to edit and writing it back: for tests to change it meanwhile
+var store_edit_read func(id types.MessageID)
+
+func (handler *Handler) store_edit(id types.MessageID, text string) {
+	store := handler.message_db()
+	if store == nil {
+		return
+	}
+	/*
+	 * read again if changed meanwhile by its logged text dropped, to what was read but for the
+	 * text: the edit made on what is there now; any other change (a later edit) stands
+	 */
+	dropped, first, before, first_edit := "", "", "", 0
+	for attempt := 0; attempt < 2; attempt++ {
+		// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
+		var chat, parts, log_path string
+		var log_end int64
+		var log_edit int
+		if store.db.QueryRow(`SELECT chat, parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
+			store.owner, id).Scan(&chat, &parts, &log_path, &log_end, &log_edit) != nil || chat == "" {
+			return
+		}
+		// its text as it stands, in the parts or, dropped from them, in the log: another edit kept
+		// meanwhile, then logged and dropped, leaves the parts as they were, but not the text
+		text_now, kept := kept_text(parts)
+		if !kept && log_path != "" {
+			text_now = logged_text(log_path, log_end, log_edit != 0, id)
+		}
+		// or the parts as first read, only where the log has it now (a reply, whose text is not dropped);
+		// not over an edit kept meanwhile, though it put back the same text
+		if attempt == 0 {
+			first, before, first_edit = parts, text_now, log_edit
+		} else if (parts != dropped && parts != first) || text_now != before || log_edit != first_edit {
+			handler.log.Warnf("Edit of message %s not kept: another was kept meanwhile.", id)
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(parts)
+		if err != nil {
+			return
+		}
+		var message waE2E.Message
+		if proto.Unmarshal(data, &message) != nil {
+			return
+		}
+		stripped, err := proto.Marshal(without_text(&message))
+		if err != nil {
+			return
+		}
+		dropped = base64.StdEncoding.EncodeToString(stripped)
+		// a caption added to a medium which had none too
+		with_text(&message, text)
+		edited, err := proto.Marshal(&message)
+		if err != nil {
+			return
+		}
+		if store_edit_read != nil {
+			store_edit_read(id)
+		}
+		// not over what was stored meanwhile: a deletion, another edit (logged and dropped too), or a text dropped
+		result, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 1
+			WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4 AND log_path = $5 AND log_end = $6 AND log_edit = $7`,
+			store.owner, id, base64.StdEncoding.EncodeToString(edited), parts, log_path, log_end, log_edit)
+		if err != nil {
+			handler.log.Errorf("Failed to keep the edit of message %s: %v", id, err)
+			return
+		}
+		if n, _ := result.RowsAffected(); n != 0 {
+			return
+		}
+	}
+	handler.log.Warnf("Edit of message %s not kept: it kept changing meanwhile.", id)
 }
 
 // how a message was deleted, as the store keeps it
@@ -229,6 +468,18 @@ func (handler *Handler) store_deletion(id types.MessageID, how int) {
 }
 
 /*
+ * Whether the store can be asked about messages, the account logged in: the conversation is not
+ * filled from the logs further while not, as what was deleted would not be known.
+ */
+//export gowhatsapp_go_store_ready
+func gowhatsapp_go_store_ready(account *PurpleAccount) C.int {
+	if _, ok := handlers[account]; ok {
+		return 1
+	}
+	return 0
+}
+
+/*
  * Whether a message was deleted, as the conversation filled from the logs shows it again: 1 for
  * everyone (struck out, or taken out), 2 for us only (taken out), 0 if not, or not known.
  */
@@ -238,20 +489,61 @@ func gowhatsapp_go_message_deleted(account *PurpleAccount, id *C.char) C.int {
 	if !ok {
 		return not_deleted
 	}
+	return C.int(handler.stored_deletion(C.GoString(id)))
+}
+
+// how the store has a message deleted: not_deleted also if not known
+func (handler *Handler) stored_deletion(id types.MessageID) int {
 	store := handler.message_db()
 	if store == nil {
 		return not_deleted
 	}
 	deleted := not_deleted
-	store.db.QueryRow(`SELECT deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, C.GoString(id)).Scan(&deleted)
-	return C.int(deleted)
+	store.db.QueryRow(`SELECT deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&deleted)
+	return deleted
 }
 
-// a chat cleared or deleted: its messages are gone
-func (handler *Handler) store_cleared(chat types.JID) {
+// a chat cleared or deleted, by each address it is known by: its messages are gone
+func (handler *Handler) store_cleared(chats ...types.JID) {
 	if store := handler.message_db(); store != nil {
-		store.db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat.ToNonAD().String())
+		for _, chat := range chats {
+			if _, err := store.db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat.ToNonAD().String()); err != nil {
+				handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
+			}
+		}
 	}
+}
+
+/*
+ * The addresses a chat with a person is known by: its phone number's and its LID, either of which a
+ * message may have been kept by, as the one was known for the other or not yet when it came.
+ */
+func (handler *Handler) chat_addresses(chats ...types.JID) []types.JID {
+	aliases := []types.JID{}
+	add := func(jid types.JID) {
+		jid = jid.ToNonAD()
+		if jid.IsEmpty() || slices.Contains(aliases, jid) {
+			return
+		}
+		aliases = append(aliases, jid)
+	}
+	for _, chat := range chats {
+		add(chat)
+		if handler.client == nil || handler.client.Store == nil || handler.client.Store.LIDs == nil {
+			continue
+		}
+		switch chat.Server {
+		case types.DefaultUserServer:
+			if lid, err := handler.client.Store.LIDs.GetLIDForPN(context.TODO(), chat.ToNonAD()); err == nil {
+				add(lid)
+			}
+		case types.HiddenUserServer:
+			if pn, err := handler.client.Store.LIDs.GetPNForLID(context.TODO(), chat.ToNonAD()); err == nil {
+				add(pn)
+			}
+		}
+	}
+	return aliases
 }
 
 /*
@@ -265,18 +557,82 @@ func gowhatsapp_go_message_logged(account *PurpleAccount, id *C.char, path *C.ch
 	if !ok {
 		return
 	}
+	handler.store_logged(C.GoString(id), C.GoString(path), int64(end), edit != 0)
+}
+
+/*
+ * The same, kept, unless it is older than what is kept: the line of a message whose edit is kept
+ * already, or, for a message kept whole, the notice of an edit other than the text kept (told
+ * late, after the next edit was kept), which a text kept empty (a caption taken away) would give
+ * way to, as the log is read where the text kept is empty.
+ */
+func (handler *Handler) store_logged(id types.MessageID, path string, end int64, edit bool) {
 	store := handler.message_db()
 	if store == nil {
 		return
 	}
-	_, err := store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = excluded.log_edit`,
-		store.owner, C.GoString(id), C.GoString(path), int64(end), int(edit))
+	edit_flag := 0
+	if edit {
+		edit_flag = 1
+	}
+	var chat, parts string
+	var log_edit int
+	err := store.db.QueryRow(`SELECT chat, parts, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &parts, &log_edit)
+	switch {
+	case err == sql.ErrNoRows:
+		_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (account, message_id) DO NOTHING`,
+			store.owner, id, path, end, edit_flag)
+	case err == nil:
+		if !edit && log_edit != 0 {
+			return
+		}
+		if edit && chat != "" {
+			if text, ok := kept_text(parts); !ok || logged_text(path, end, true, id) != text {
+				return
+			}
+		}
+		// not over what was kept meanwhile
+		_, err = store.db.Exec(`UPDATE gowhatsapp_messages SET log_path = $3, log_end = $4, log_edit = $5 WHERE account = $1 AND message_id = $2 AND parts = $6 AND log_edit = $7`,
+			store.owner, id, path, end, edit_flag, parts, log_edit)
+	}
 	if err != nil {
-		handler.log.Errorf("Failed to keep where message %s is logged: %v", C.GoString(id), err)
+		handler.log.Errorf("Failed to keep where message %s is logged: %v", id, err)
 		return
 	}
-	handler.strip_logged_text(store, C.GoString(id))
+	handler.strip_logged_text(store, id)
+}
+
+/*
+ * The text of a message's parts, and whether they have it: an empty caption is one, a text
+ * dropped (as the log has it) or never there is not
+ */
+func kept_text(parts string) (string, bool) {
+	data, err := base64.StdEncoding.DecodeString(parts)
+	if err != nil {
+		return "", false
+	}
+	var message waE2E.Message
+	if proto.Unmarshal(data, &message) != nil {
+		return "", false
+	}
+	return message_text(&message), text_present(&message)
+}
+
+// whether the text message_text gives is in the message, if empty
+func text_present(message *waE2E.Message) bool {
+	switch {
+	case message.ImageMessage != nil:
+		return message.ImageMessage.Caption != nil
+	case message.VideoMessage != nil:
+		return message.VideoMessage.Caption != nil
+	case message.DocumentMessage != nil:
+		return message.DocumentMessage.Caption != nil
+	case message.ExtendedTextMessage != nil:
+		return message.ExtendedTextMessage.Text != nil
+	}
+	return message.Conversation != nil
 }
 
 const log_marker_start = "<!--gowhatsapp-message "
@@ -289,9 +645,15 @@ const log_header_end = "</b></span> "
  * marks: "" if the log has it no more.
  */
 func logged_text(path string, end int64, edit bool, id string) string {
+	text, _ := read_logged(path, end, edit, id)
+	return text
+}
+
+// the same, and whether the log has the line at all
+func read_logged(path string, end int64, edit bool, id string) (string, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer file.Close()
 	const most = 256 * 1024 // no line is longer
@@ -301,7 +663,7 @@ func logged_text(path string, end int64, edit bool, id string) string {
 	}
 	buffer := make([]byte, end-start)
 	if _, err := file.ReadAt(buffer, start); err != nil && err != io.EOF {
-		return ""
+		return "", false
 	}
 	content := strings.TrimRight(string(buffer), "\r\n")
 	line := content[strings.LastIndex(content, "\n")+1:]
@@ -310,13 +672,13 @@ func logged_text(path string, end int64, edit bool, id string) string {
 		from := strings.Index(line, text_marker)
 		to := strings.Index(line, edit_marker_start+id+"-->")
 		if from < 0 || to < from {
-			return ""
+			return "", false
 		}
 		html = line[from+len(text_marker) : to]
 	} else {
 		to := strings.Index(line, log_marker_start+id+"-->")
 		if to < 0 {
-			return ""
+			return "", false
 		}
 		html = line[:to]
 		// a medium's caption follows its link
@@ -327,13 +689,13 @@ func logged_text(path string, end int64, edit bool, id string) string {
 		}
 	}
 	text, _, _ := decompose_html(html)
-	return text
+	return text, true
 }
 
 /*
- * The text of a message as last edited, from its edit's notice in the log, for the conversation
- * filled from the logs to show the edit where the message is (NULL if not edited, or not known).
- * The caller frees it.
+ * The text of a message as last edited, from its edit's notice in the log, or as kept where no
+ * notice was logged (yet), for the conversation filled from the logs to show the edit where the
+ * message is (NULL if not edited, or not known), as the notice has it. The caller frees it.
  */
 //export gowhatsapp_go_edited_text
 func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
@@ -341,57 +703,120 @@ func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
 	if !ok {
 		return nil
 	}
+	// "" for a caption taken away by the edit
+	text, known := handler.edited_text(C.GoString(id))
+	if !known {
+		return nil
+	}
+	return C.CString(escape_text(text))
+}
+
+// the text as last edited, in WhatsApp's marks: "" if not edited, or not known
+func (handler *Handler) edited_text(id types.MessageID) (string, bool) {
 	store := handler.message_db()
 	if store == nil {
-		return nil
+		return "", false
 	}
-	var log_path string
+	var parts, log_path string
 	var log_end int64
 	var log_edit int
-	if store.db.QueryRow(`SELECT log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
-		store.owner, C.GoString(id)).Scan(&log_path, &log_end, &log_edit) != nil || log_edit == 0 || log_path == "" {
-		return nil
+	// none of a message deleted since
+	if store.db.QueryRow(`SELECT parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
+		store.owner, id).Scan(&parts, &log_path, &log_end, &log_edit) != nil || log_edit == 0 {
+		return "", false
 	}
-	text := logged_text(log_path, log_end, true, C.GoString(id))
-	if text == "" {
-		return nil
+	data, err := base64.StdEncoding.DecodeString(parts)
+	if err != nil {
+		return "", false
 	}
-	return C.CString(html.EscapeString(text))
+	var message waE2E.Message
+	if proto.Unmarshal(data, &message) != nil {
+		return "", false
+	}
+	// the text kept, unless dropped as the log has it: newer than a notice logged of an older edit
+	if text := message_text(&message); text != "" || log_path == "" {
+		return text, true
+	}
+	return read_logged(log_path, log_end, true, id)
 }
 
 // a message not in memory, from the store: with its text from the log; nil if not kept, or deleted
 func (handler *Handler) stored_message(id string) *CachedMessage {
+	cached, _ := handler.stored_copy(id)
+	return cached
+}
+
+// the same; nil and no error if not kept, or deleted, an error if it could not be read
+func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	store := handler.message_db()
 	if store == nil || id == "" {
-		return nil
+		return nil, nil
 	}
 	var chat, sender, source, parts, log_path string
-	var sent, log_end int64
+	var sent, log_end, seq int64
 	var log_edit, deleted int
-	err := store.db.QueryRow(`SELECT chat, sender, source, sent, parts, log_path, log_end, log_edit, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
-		store.owner, id).Scan(&chat, &sender, &source, &sent, &parts, &log_path, &log_end, &log_edit, &deleted)
+	err := store.db.QueryRow(`SELECT chat, sender, source, sent, parts, log_path, log_end, log_edit, deleted, seq FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &sender, &source, &sent, &parts, &log_path, &log_end, &log_edit, &deleted, &seq)
 	// a row with no chat has only where the log has it: never stored whole
-	if err != nil || deleted != 0 || chat == "" {
-		return nil
+	if err == sql.ErrNoRows || err == nil && (deleted != 0 || chat == "") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	cached := &CachedMessage{ID: id, Timestamp: time.Unix(sent, 0)}
+	cached := &CachedMessage{ID: id, Timestamp: time.Unix(sent, 0), seq: seq}
 	if err := proto.Unmarshal(data, &cached.Message); err != nil {
-		return nil
+		return nil, err
 	}
 	cached.Chat, _ = types.ParseJID(chat)
 	cached.Sender, _ = types.ParseJID(sender)
 	json.Unmarshal([]byte(source), &cached.Source)
-	// its text as kept, else (dropped, the log having it) from the log; an edit's from its notice
-	if log_path != "" && (log_edit != 0 || message_text(&cached.Message) == "") {
-		if text := logged_text(log_path, log_end, log_edit != 0, id); text != "" {
+	// its text as kept (newer than a notice logged of an older edit), else (dropped, the log
+	// having it) from the log; an edit's from its notice
+	if log_path != "" && message_text(&cached.Message) == "" {
+		if text, ok := read_logged(log_path, log_end, log_edit != 0, id); ok && text != "" {
 			with_text(&cached.Message, text)
 		}
 	}
-	return cached
+	return cached, nil
+}
+
+/*
+ * The newest of a chat's messages kept, as many as the cache holds, which one is looked for by a
+ * word in: found newest first, by the order they came in, as in the cache, which its file, read
+ * back at login, kept before the store took its place (see open_message_store); those kept before
+ * that order was, by the time they were sent, after them. NULL if none of them is.
+ */
+func (handler *Handler) stored_in_chat(chat types.JID, found func(*CachedMessage) bool) *CachedMessage {
+	store := handler.message_db()
+	limit := stored_lookup_limit(handler)
+	if store == nil || limit <= 0 {
+		return nil
+	}
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY seq DESC, sent DESC LIMIT $3`,
+		store.owner, chat.ToNonAD().String(), limit)
+	if err != nil {
+		handler.log.Errorf("Failed to look up the messages kept of %s: %v", chat, err)
+		return nil
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if cached := handler.stored_message(id); cached != nil && found(cached) {
+			return cached
+		}
+	}
+	return nil
 }
 
 /*
@@ -400,6 +825,12 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
  * store forgets them. Actions replayed by a full sync, as when linking, are of the past: let be.
  */
 func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID) {
+	// deleted for everyone already, here or elsewhere: the phone then deletes its own copy too,
+	// which is no news, and is not to take out one kept struck out here
+	if handler.stored_deletion(id) == deleted_for_all {
+		handler.log.Infof("Message %s, deleted for everyone already, was deleted on another device too.", id)
+		return
+	}
 	handler.forget_cached_message(id)
 	handler.store_deletion(id, deleted_for_me_only)
 	purple_chat_action(handler.account, handler.lidToPn(chat, "deleted for me").ToNonAD(), id, C.gowhatsapp_chat_action_delete_for_me)
@@ -407,9 +838,9 @@ func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID)
 
 func (handler *Handler) handle_clear_chat(given types.JID, deleted bool) {
 	chat := handler.lidToPn(given, "cleared").ToNonAD()
-	handler.store_cleared(chat)
-	// nor found in memory any more, by any of its JIDs (cached under a LID, its phone number not known then)
-	aliases := handler.chat_aliases(given, chat)
+	// forgotten by any of its JIDs, kept and in memory (under a LID, its phone number not known then)
+	aliases := handler.chat_addresses(given, chat)
+	handler.store_cleared(aliases...)
 	handler.cacheMutex.Lock()
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
 		if slices.Contains(aliases, handler.cachedMessages[i].Chat.ToNonAD()) {

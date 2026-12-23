@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,10 +17,12 @@ import (
 
 // as the C part tells where a line is logged (gowhatsapp_go_message_logged), without cgo
 func gowhatsapp_store_logged_go(handler *Handler, id string, path string, end int64) {
-	store := handler.message_db()
-	store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, 0)
-		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = 0`, store.owner, id, path, end)
-	handler.strip_logged_text(store, id)
+	gowhatsapp_store_logged_edit_go(handler, id, path, end, 0)
+}
+
+// the same, for an edit's notice too
+func gowhatsapp_store_logged_edit_go(handler *Handler, id string, path string, end int64, edit int) {
+	handler.store_logged(id, path, end, edit != 0)
 }
 
 // a log as libpurple's HTML logger writes it, each line's end where the store keeps it
@@ -146,5 +149,591 @@ func TestDeletionKept(t *testing.T) {
 	handler.store_deleted("ALL")
 	if deleted("ALL") != deleted_for_all {
 		t.Errorf("deleted for everyone not kept")
+	}
+	// then for itself by the phone, as it does after a deletion for everyone: no news, kept so
+	handler.handle_delete_for_me(types.NewJID("120363000000000000", types.GroupServer), "ALL")
+	if deleted("ALL") != deleted_for_all {
+		t.Errorf("deleted for everyone became deleted for us by the phone's own deletion")
+	}
+}
+
+func TestEditKept(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	path, ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message PLAIN-->`,
+		`<span style="font-size: smaller">(10:01:00)</span><b> A Z edited the message from 10:00:00: <!--gowhatsapp-text-->друге<!--gowhatsapp-edit PLAIN--></b>`,
+	)
+	read_back := func(id string) string {
+		if m := handler.stored_message(id); m != nil {
+			return message_text(&m.Message)
+		}
+		return "(none)"
+	}
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "PLAIN", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "PLAIN", path, ends[0])
+	if got := stored_text(t, store, "PLAIN"); got != "" {
+		t.Fatalf("PLAIN: text %q kept, the log having it", got)
+	}
+	// edited with no notice logged (logging off since): the new text kept, not the old line's read back
+	handler.store_edit("PLAIN", "третє")
+	if got := read_back("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, no notice: read back %q", got)
+	}
+	// and known as edited, for the conversation filled from the logs
+	if got := handler.edited_text_only("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, no notice: edited text %q", got)
+	}
+	// a strip read before the edit came does not take its text
+	gowhatsapp_store_logged_go(handler, "PLAIN", path, ends[0])
+	if got := read_back("PLAIN"); got != "третє" {
+		t.Errorf("PLAIN edited, the old line logged again: read back %q", got)
+	}
+	// edited, its notice logged then: dropped again, read back from the notice
+	handler.store_edit("PLAIN", "друге")
+	gowhatsapp_store_logged_edit_go(handler, "PLAIN", path, ends[1], 1)
+	if got := stored_text(t, store, "PLAIN"); got != "" {
+		t.Errorf("PLAIN: edited text %q kept, the notice having it", got)
+	}
+	if got := read_back("PLAIN"); got != "друге" {
+		t.Errorf("PLAIN edited, notice logged: read back %q", got)
+	}
+	if got := handler.edited_text_only("PLAIN"); got != "друге" {
+		t.Errorf("PLAIN edited, notice logged: edited text %q", got)
+	}
+	// its logged text dropped between the edit reading the message and writing it back: made again on that
+	race_path, race_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:02:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message RACE-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RACE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		gowhatsapp_store_logged_go(handler, id, race_path, race_ends[0])
+	}
+	handler.store_edit("RACE", "друге")
+	store_edit_read = nil
+	if got := read_back("RACE"); got != "друге" {
+		t.Errorf("RACE edited, its text dropped meanwhile: read back %q", got)
+	}
+	if got := handler.edited_text_only("RACE"); got != "друге" {
+		t.Errorf("RACE edited, its text dropped meanwhile: edited text %q", got)
+	}
+	// a reply's line logged between the edit reading it and writing it back: its text not dropped
+	// (the line has the quote too), only where the log has it changed, the edit kept all the same
+	reply_path, reply_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:02:30)</span> <b>A Z:</b></span> &gt; цитата<br>перше<!--gowhatsapp-message REPLY-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "REPLY", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		gowhatsapp_store_logged_go(handler, id, reply_path, reply_ends[0])
+	}
+	handler.store_edit("REPLY", "друге")
+	store_edit_read = nil
+	if got := read_back("REPLY"); got != "друге" {
+		t.Errorf("REPLY edited, its line logged meanwhile: read back %q", got)
+	}
+	// a picture without a caption given one
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}, "IMAGE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("IMAGE", "підпис")
+	if got := read_back("IMAGE"); got != "підпис" {
+		t.Errorf("IMAGE: caption read back %q", got)
+	}
+	// edited twice before the first edit's notice is logged: the latest kept, for both readers
+	two_path, two_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:03:00)</span> <b>A Z:</b></span> раз<!--gowhatsapp-message TWICE-->`,
+		`<span style="font-size: smaller">(10:04:00)</span><b> A Z edited the message from 10:03:00: <!--gowhatsapp-text-->два<!--gowhatsapp-edit TWICE--></b>`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("раз")}, "TWICE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "TWICE", two_path, two_ends[0])
+	handler.store_edit("TWICE", "два")
+	handler.store_edit("TWICE", "три")
+	gowhatsapp_store_logged_edit_go(handler, "TWICE", two_path, two_ends[1], 1)
+	if got := read_back("TWICE"); got != "три" {
+		t.Errorf("TWICE: the older notice logged after the latest edit, read back %q", got)
+	}
+	if got := handler.edited_text_only("TWICE"); got != "три" {
+		t.Errorf("TWICE: the older notice logged after the latest edit, edited text %q", got)
+	}
+	// a caption taken away: known as an edit, to nothing
+	handler.store_edit("IMAGE", "")
+	if got, known := handler.edited_text("IMAGE"); got != "" || !known {
+		t.Errorf("IMAGE: caption taken away, edited text %q, known %v", got, known)
+	}
+	if _, known := handler.edited_text("NEVER"); known {
+		t.Errorf("NEVER: no such message, yet an edit known")
+	}
+	// a caption edited, then taken away, before the first edit's notice is logged: taken away still
+	cap_path, cap_ends := test_log(t,
+		`<span style="font-size: smaller">(10:06:00)</span><b> A Z edited the message from 10:05:00: <!--gowhatsapp-text-->перший<!--gowhatsapp-edit CAPTION--></b>`,
+	)
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png"), Caption: proto.String("нульовий")}}, "CAPTION", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("CAPTION", "перший")
+	handler.store_edit("CAPTION", "")
+	gowhatsapp_store_logged_edit_go(handler, "CAPTION", cap_path, cap_ends[0], 1)
+	if got, known := handler.edited_text("CAPTION"); got != "" || !known {
+		t.Errorf("CAPTION: taken away, the older notice logged after, edited text %q, known %v", got, known)
+	}
+	if got := read_back("CAPTION"); got != "" {
+		t.Errorf("CAPTION: taken away, the older notice logged after, read back %q", got)
+	}
+	// the original line logged after the edit was kept: still known as edited
+	late_path, late_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:07:00)</span> <b>A Z:</b></span> старе<!--gowhatsapp-message LATE-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("старе")}, "LATE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("LATE", "нове")
+	gowhatsapp_store_logged_go(handler, "LATE", late_path, late_ends[0])
+	if got, known := handler.edited_text("LATE"); got != "нове" || !known {
+		t.Errorf("LATE: its line logged after the edit, edited text %q, known %v", got, known)
+	}
+	// another edit kept between this one reading the message and writing it back: that one stands
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RIVAL", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "пізніше")
+	}
+	handler.store_edit("RIVAL", "раніше")
+	store_edit_read = nil
+	if got := read_back("RIVAL"); got != "пізніше" {
+		t.Errorf("RIVAL: another edit kept meanwhile, read back %q", got)
+	}
+	// another edit kept meanwhile which put back the text as first read: that one stands all the same
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "BACK", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "перше")
+	}
+	handler.store_edit("BACK", "друге")
+	store_edit_read = nil
+	if got := read_back("BACK"); got != "перше" {
+		t.Errorf("BACK: another edit kept meanwhile, the text as it was, read back %q", got)
+	}
+	// another edit kept, logged and its text dropped, between this one reading the message and
+	// writing it back: the parts are as they were, yet that one stands
+	re_path, re_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:08:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message RESTRIP-->`,
+		`<span style="font-size: smaller">(10:09:00)</span><b> A Z edited the message from 10:08:00: <!--gowhatsapp-text-->пізніше<!--gowhatsapp-edit RESTRIP--></b>`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RESTRIP", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "RESTRIP", re_path, re_ends[0])
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "пізніше")
+		gowhatsapp_store_logged_edit_go(handler, id, re_path, re_ends[1], 1)
+	}
+	handler.store_edit("RESTRIP", "раніше")
+	store_edit_read = nil
+	if got := handler.edited_text_only("RESTRIP"); got != "пізніше" {
+		t.Errorf("RESTRIP: another edit kept, logged and dropped meanwhile, edited text %q", got)
+	}
+	// a caption taken away, then given again, that logged and dropped: the older notice, of it
+	// taken away, logged after does not take it away again
+	again_path, again_ends := test_log(t,
+		`<span style="font-size: smaller">(10:11:00)</span><b> A Z edited the message from 10:10:00: <!--gowhatsapp-text--><!--gowhatsapp-edit AGAIN--></b>`,
+		`<span style="font-size: smaller">(10:12:00)</span><b> A Z edited the message from 10:10:00: <!--gowhatsapp-text-->знову<!--gowhatsapp-edit AGAIN--></b>`,
+	)
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png"), Caption: proto.String("спершу")}}, "AGAIN", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("AGAIN", "")
+	handler.store_edit("AGAIN", "знову")
+	gowhatsapp_store_logged_edit_go(handler, "AGAIN", again_path, again_ends[1], 1)
+	if got := stored_text(t, store, "AGAIN"); got != "" {
+		t.Errorf("AGAIN: caption %q kept, the notice having it", got)
+	}
+	gowhatsapp_store_logged_edit_go(handler, "AGAIN", again_path, again_ends[0], 1)
+	if got, known := handler.edited_text("AGAIN"); got != "знову" || !known {
+		t.Errorf("AGAIN: the older notice logged after, edited text %q, known %v", got, known)
+	}
+	if got := read_back("AGAIN"); got != "знову" {
+		t.Errorf("AGAIN: the older notice logged after, read back %q", got)
+	}
+	// deleted: nothing written back
+	handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, "GONE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_deleted("GONE")
+	handler.store_edit("GONE", "стало")
+	if got := stored_text(t, store, "GONE"); got != "" {
+		t.Errorf("GONE: deleted, yet %q written back", got)
+	}
+}
+
+// A message deleted, written again as it comes again: kept deleted, its text not back
+func TestDeletedStaysDeleted(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	for _, how := range []struct {
+		id     string
+		delete func(types.MessageID)
+	}{{"FOR_ALL", handler.store_deleted}, {"FOR_ME", func(id types.MessageID) { handler.store_deletion(id, deleted_for_me_only) }}} {
+		handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, how.id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+		how.delete(how.id)
+		handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, how.id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+		if got := stored_text(t, store, how.id); got != "" {
+			t.Errorf("%s: deleted, written again, text %q back", how.id, got)
+		}
+		if handler.stored_message(how.id) != nil {
+			t.Errorf("%s: deleted, written again, read back", how.id)
+		}
+	}
+	// deleted before it came at all
+	handler.store_deleted("EARLY")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("пізно")}, "EARLY", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	if got := stored_text(t, store, "EARLY"); got != "" {
+		t.Errorf("EARLY: deleted before it came, text %q kept", got)
+	}
+}
+
+// edited_text, the text alone
+func (handler *Handler) edited_text_only(id string) string {
+	text, _ := handler.edited_text(id)
+	return text
+}
+
+// A cache file read in again (an earlier try failed) has an older copy of a message edited since: neither stored nor looked up
+func TestImportRetryKeepsNewer(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("OLD", "новий")
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.cachedMessages = []CachedMessage{
+		{ID: "OLD", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("старий")}},
+		{ID: "FRESH", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("свіжий")}},
+	}
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	for id, want := range map[string]string{"OLD": "новий", "FRESH": "свіжий"} {
+		got := "(none)"
+		if m := handler.lookup_cached_message_by_id(id); m != nil {
+			got = message_text(&m.Message)
+		}
+		if got != want {
+			t.Errorf("%s: looked up %q, not %q", id, got, want)
+		}
+	}
+	// the write itself keeps one stored whole, its lookup notwithstanding (as when that failed)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), 1, true)
+	if got := handler.edited_text_only("OLD"); got != "новий" {
+		t.Errorf("OLD: read in over the store's, edited text %q", got)
+	}
+	// and fills one known only by its log
+	gowhatsapp_store_logged_go(handler, "LOGGED", "/nonexistent.html", 10)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("записаний")}, "LOGGED", chat, chat, types.MessageSource{Chat: chat}, time.Now(), 2, true)
+	if got := stored_text(t, store, "LOGGED"); got != "записаний" {
+		t.Errorf("LOGGED: read in, text %q", got)
+	}
+}
+
+// A message heard before the cache was emptied (by a restart) is found by a word in it all the
+// same, as the cache read back at login let it be: among as many of the chat's newest as it holds
+func TestWordLookupStored(t *testing.T) {
+	handler, _ := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	limit := 3
+	stored_lookup_limit = func(*Handler) int { return limit }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	other, _ := types.ParseJID("120363000000000001@g.us")
+	at := time.Now().Add(-time.Hour)
+	next := func() time.Time { at = at.Add(time.Minute); return at }
+	store := func(id string, message *waE2E.Message, in types.JID) {
+		handler.store_message(message, id, in, in, types.MessageSource{Chat: in}, next())
+	}
+	store("APPLE", &waE2E.Message{Conversation: proto.String("стигле яблуко")}, chat)
+	path, ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> груша в журналі<!--gowhatsapp-message PEAR-->`,
+	)
+	store("PEAR", &waE2E.Message{Conversation: proto.String("груша в журналі")}, chat)
+	gowhatsapp_store_logged_go(handler, "PEAR", path, ends[0])
+	store("POLL", &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("Що на обід?")}}, chat)
+	store("GONE", &waE2E.Message{Conversation: proto.String("стерта слива")}, chat)
+	handler.store_deletion("GONE", deleted_for_all)
+	store("ELSE", &waE2E.Message{Conversation: proto.String("чуже яблуко")}, other)
+	handler.cachedMessages = nil
+	found := func(m *CachedMessage) string {
+		if m == nil {
+			return "(none)"
+		}
+		return m.ID
+	}
+	for _, c := range []struct{ word, want string }{
+		{"яблуко", "APPLE"}, // the oldest of the three newest, the deleted not counted
+		{"груша", "PEAR"},   // its text dropped once logged: read from the log
+		{"слива", "(none)"}, // deleted
+	} {
+		if got := found(handler.lookup_cached_message_by_substring(chat, c.word)); got != c.want {
+			t.Errorf("%q: found %s, not %s", c.word, got, c.want)
+		}
+	}
+	if got := found(handler.lookup_cached_poll(chat, "обід")); got != "POLL" {
+		t.Errorf("poll: found %s, not POLL", got)
+	}
+	if got := found(handler.lookup_cached_message_by_substring(other, "яблуко")); got != "ELSE" {
+		t.Errorf("other chat: found %s, not ELSE", got)
+	}
+	// two in the same second, as WhatsApp's times go: the one that came later found
+	same := next()
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перша вишня")}, "CHERRY1", chat, chat, types.MessageSource{Chat: chat}, same)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("друга вишня")}, "CHERRY2", chat, chat, types.MessageSource{Chat: chat}, same)
+	if got := found(handler.lookup_cached_message_by_substring(chat, "вишня")); got != "CHERRY2" {
+		t.Errorf("same second: found %s, not CHERRY2", got)
+	}
+	// beyond as many as the cache holds (the two above among the newest now)
+	limit = 4
+	if got := found(handler.lookup_cached_message_by_substring(chat, "яблуко")); got != "(none)" {
+		t.Errorf("beyond the limit: found %s", got)
+	}
+	limit = 0
+	if got := found(handler.lookup_cached_message_by_substring(chat, "груша")); got != "(none)" {
+		t.Errorf("no cache: found %s", got)
+	}
+}
+
+// A table made before its rows had their order is given it, the rows in it kept
+func TestSeqAdded(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(strings.Replace(messages_schema, "\tseq        BIGINT NOT NULL DEFAULT 0,\n", "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat) VALUES ('16170000000@s.whatsapp.net', 'OLD', '120363000000000000@g.us')`); err != nil {
+		t.Fatal(err)
+	}
+	handler := &Handler{account: new(PurpleAccount), username: "16170000000@s.whatsapp.net", log: waLog.Noop}
+	handler.open_message_store(db, filepath.Join(t.TempDir(), "none.json"))
+	if handler.message_db() == nil {
+		t.Fatal("no store")
+	}
+	var seq int64
+	if err := db.QueryRow(`SELECT seq FROM gowhatsapp_messages WHERE message_id = 'OLD'`).Scan(&seq); err != nil || seq != 0 {
+		t.Errorf("old row: seq %d, %v", seq, err)
+	}
+	// and opened again, as it is now
+	handler.open_message_store(db, filepath.Join(t.TempDir(), "none.json"))
+	if handler.message_db() == nil {
+		t.Fatal("no store opened again")
+	}
+}
+
+// The old cache file read in again, one of two messages of the same second read in by the try
+// before: ordered as in the file all the same, whether the try before gave it its place in the
+// file (the newer one read in then) or, as an earlier revision did, the time it was read in (the
+// older one); and looked up after a message kept since, not found in the cache before it
+func TestImportOrder(t *testing.T) {
+	for name, earlier := range map[string]struct {
+		index int
+		seq   int64
+	}{"FILE": {1, 2}, "TIME": {0, time.Now().UnixNano()}} {
+		t.Run(name, func(t *testing.T) {
+			handler, store := test_store(t)
+			saved := stored_lookup_limit
+			defer func() { stored_lookup_limit = saved }()
+			stored_lookup_limit = func(*Handler) int { return 10 }
+			chat, _ := types.ParseJID("120363000000000000@g.us")
+			same := time.Now().Add(-time.Hour).Truncate(time.Second)
+			handler.cachedMessages = []CachedMessage{
+				{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+				{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+			}
+			// read in by the try before, the other one failed
+			first := &handler.cachedMessages[earlier.index]
+			handler.keep_message(&first.Message, first.ID, chat, chat, types.MessageSource{Chat: chat}, same, earlier.seq, true)
+			file := filepath.Join(t.TempDir(), "cache.json")
+			handler.SaveCachedMessages(file)
+			handler.cachedMessages = nil
+			// heard after it, a restart since
+			handler.store_message(&waE2E.Message{Conversation: proto.String("нова груша")}, "SINCE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+			handler.open_message_store(store.db, file)
+			found := func(needle string) string {
+				if m := handler.lookup_cached_message_by_substring(chat, needle); m != nil {
+					return m.ID
+				}
+				return "(none)"
+			}
+			if got := found("груша"); got != "SINCE" {
+				t.Errorf("found %s, not SINCE", got)
+			}
+			if got := found("ша груша"); got != "NEWER" {
+				t.Errorf("found %s, not NEWER", got)
+			}
+			handler.cachedMessages = nil
+			if got := found("ша груша"); got != "NEWER" {
+				t.Errorf("the cache emptied: found %s, not NEWER", got)
+			}
+		})
+	}
+}
+
+// The same with no word looked up among the messages kept (message-cache-size 0): those of the
+// file found in the cache, in its order, the one read in before as the store has it now (edited since)
+func TestImportOrderCacheOnly(t *testing.T) {
+	handler, store := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 0 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	same := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.cachedMessages = []CachedMessage{
+		{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+		{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+		{ID: "GONE", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("зникла груша")}},
+		{ID: "BROKEN", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("зламана слива")}},
+	}
+	// read in by the try before, the older one failed; one edited since, one deleted, one not to be read back
+	for _, i := range []int{1, 2, 3} {
+		first := &handler.cachedMessages[i]
+		handler.keep_message(&first.Message, first.ID, chat, chat, types.MessageSource{Chat: chat}, same, int64(i+1), true)
+	}
+	handler.store_edit("NEWER", "молодша груша, нова")
+	handler.store_deleted("GONE")
+	if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = '!' WHERE message_id = 'BROKEN'`); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	m := handler.lookup_cached_message_by_substring(chat, "груша")
+	if m == nil || m.ID != "NEWER" || message_text(&m.Message) != "молодша груша, нова" {
+		got := "(none)"
+		if m != nil {
+			got = m.ID + " " + message_text(&m.Message)
+		}
+		t.Errorf("found %s, not NEWER as edited", got)
+	}
+	if m := handler.lookup_cached_message_by_substring(chat, "старша"); m == nil || m.ID != "OLDER" {
+		t.Errorf("OLDER not found")
+	}
+	if m := handler.lookup_cached_message_by_substring(chat, "зникла"); m != nil {
+		t.Errorf("GONE found, deleted")
+	}
+	// the file's copy of one not read back kept, and the file for another try
+	if m := handler.lookup_cached_message_by_substring(chat, "слива"); m == nil || m.ID != "BROKEN" {
+		t.Errorf("BROKEN not found")
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file not kept for another try: %v", err)
+	}
+}
+
+// One of the old cache file failed to be read into the store: found by a word in its order among
+// those kept all the same, before an older one read in, after a newer one, and one kept since
+func TestImportPartial(t *testing.T) {
+	for _, failing := range []string{"OLDER", "NEWER"} {
+		t.Run(failing, func(t *testing.T) {
+			handler, store := test_store(t)
+			saved := stored_lookup_limit
+			defer func() { stored_lookup_limit = saved }()
+			stored_lookup_limit = func(*Handler) int { return 10 }
+			chat, _ := types.ParseJID("120363000000000000@g.us")
+			same := time.Now().Add(-time.Hour).Truncate(time.Second)
+			handler.cachedMessages = []CachedMessage{
+				{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+				{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+			}
+			file := filepath.Join(t.TempDir(), "cache.json")
+			handler.SaveCachedMessages(file)
+			handler.cachedMessages = nil
+			if _, err := store.db.Exec(`CREATE TRIGGER failing BEFORE INSERT ON gowhatsapp_messages WHEN NEW.message_id = '` + failing + `' BEGIN SELECT RAISE(ABORT, 'failing'); END`); err != nil {
+				t.Fatal(err)
+			}
+			handler.open_message_store(store.db, file)
+			found := func(needle string) string {
+				if m := handler.lookup_cached_message_by_substring(chat, needle); m != nil {
+					return m.ID
+				}
+				return "(none)"
+			}
+			if got := found("груша"); got != "NEWER" {
+				t.Errorf("found %s, not NEWER", got)
+			}
+			if m := handler.lookup_cached_message_by_id(failing); m == nil {
+				t.Errorf("%s not found by its ID", failing)
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Errorf("the file not kept for another try: %v", err)
+			}
+			handler.store_message(&waE2E.Message{Conversation: proto.String("нова груша")}, "SINCE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+			handler.cachedMessages = handler.cachedMessages[:1] // SINCE kept, not in the cache (as after a restart)
+			if got := found("груша"); got != "SINCE" {
+				t.Errorf("found %s, not SINCE", got)
+			}
+		})
+	}
+}
+
+// Messages kept looked up by a word in the order they came in, as in the cache, not by when they
+// were sent: one that came late, sent before, is the newer
+func TestWordLookupArrival(t *testing.T) {
+	handler, _ := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 1 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перша слива")}, "FIRST", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_message(&waE2E.Message{Conversation: proto.String("пізня слива")}, "LATE", chat, chat, types.MessageSource{Chat: chat}, time.Now().Add(-time.Hour))
+	if m := handler.lookup_cached_message_by_substring(chat, "слива"); m == nil || m.ID != "LATE" {
+		t.Errorf("not LATE found")
+	}
+}
+
+// A chat cleared: its messages kept by either of its addresses forgotten
+func TestClearedAliases(t *testing.T) {
+	handler, store := test_store(t)
+	pn, _ := types.ParseJID("16170000001@s.whatsapp.net")
+	lid, _ := types.ParseJID("123456789012345@lid")
+	other, _ := types.ParseJID("16170000002@s.whatsapp.net")
+	for id, chat := range map[string]types.JID{"BY_PN": pn, "BY_LID": lid, "OTHER": other} {
+		handler.store_message(&waE2E.Message{Conversation: proto.String(id)}, id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	}
+	if aliases := handler.chat_addresses(pn, pn, lid); len(aliases) != 2 {
+		t.Errorf("aliases %v", aliases)
+	}
+	handler.store_cleared(handler.chat_addresses(pn, lid)...)
+	var left []string
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		left = append(left, id)
+	}
+	rows.Close()
+	if len(left) != 1 || left[0] != "OTHER" {
+		t.Errorf("left %v", left)
+	}
+}
+
+// The order not read as the store was opened (the database failing then): read before a message
+// is kept, not ordered before those kept already
+func TestSeqFloorLate(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	ahead := time.Now().Add(time.Hour).UnixNano()
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("з майбутнього")}, "AHEAD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), ahead, false)
+	last_seq.Store(0) // a new process
+	store.known = false
+	handler.store_message(&waE2E.Message{Conversation: proto.String("тепер")}, "NOW", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	var seq int64
+	if err := store.db.QueryRow(`SELECT seq FROM gowhatsapp_messages WHERE message_id = 'NOW'`).Scan(&seq); err != nil || seq <= ahead {
+		t.Errorf("NOW: seq %d, not after %d (%v)", seq, ahead, err)
+	}
+}
+
+// The clock set back before a restart: the order goes on from the latest kept
+func TestSeqFloor(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	ahead := time.Now().Add(time.Hour).UnixNano()
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("з майбутнього")}, "AHEAD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), ahead, false)
+	last_seq.Store(0) // a new process
+	handler.open_message_store(store.db, filepath.Join(t.TempDir(), "none.json"))
+	if seq := next_seq(); seq <= ahead {
+		t.Errorf("next %d, not after %d", seq, ahead)
 	}
 }
