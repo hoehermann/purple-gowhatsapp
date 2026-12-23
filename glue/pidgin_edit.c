@@ -1868,6 +1868,45 @@ static history_state *history_of(PurpleConversation *conv, GtkIMHtml **imhtml) {
  */
 static gboolean load_later(gpointer data);
 
+/*
+ * The marks of the messages Pidgin trimmed away (its own scrollback), left at the top with nothing
+ * between the start and the end of each: taken out, with the text it was last edited to, so that
+ * such a message read back is marked again, and made as the store of messages has it (see
+ * write_lines), compared with the text read back
+ */
+static void forget_trimmed(GtkTextBuffer *buffer, const GtkTextIter *top) {
+    GPtrArray *gone = g_ptr_array_new_with_free_func(g_free);
+    GSList *marks = p_gtk_text_iter_get_marks(top);
+    for (GSList *m = marks; m != NULL; m = m->next) {
+        const char *name = p_gtk_text_mark_get_name(m->data);
+        if (name != NULL && g_str_has_prefix(name, MARK_START)) {
+            const char *id = name + strlen(MARK_START);
+            GtkTextMark *end = get_mark(buffer, MARK_END, id);
+            GtkTextIter at;
+            if (end != NULL) {
+                p_gtk_text_buffer_get_iter_at_mark(buffer, &at, end);
+                if (p_gtk_text_iter_compare(&at, top) <= 0) {
+                    g_ptr_array_add(gone, g_strdup(id));
+                }
+            }
+        }
+    }
+    g_slist_free(marks);
+    const char *kinds[] = {MARK_FIRST, MARK_START, MARK_BODY, MARK_END, MARK_REACTIONS, NULL};
+    for (guint i = 0; i < gone->len; i++) {
+        for (const char **kind = kinds; *kind != NULL; kind++) {
+            GtkTextMark *mark = get_mark(buffer, *kind, g_ptr_array_index(gone, i));
+            if (mark != NULL) {
+                p_gtk_text_buffer_delete_mark(buffer, mark);
+            }
+        }
+        char *key = g_strconcat(EDITED_KEY, (char *)g_ptr_array_index(gone, i), NULL);
+        g_object_set_data(G_OBJECT(buffer), key, NULL);
+        g_free(key);
+    }
+    g_ptr_array_free(gone, TRUE);
+}
+
 static gboolean load_earlier(gpointer data) {
     PurpleConversation *conv = data;
     GtkIMHtml *imhtml;
@@ -1895,6 +1934,7 @@ static gboolean load_earlier(gpointer data) {
         GtkTextBuffer *buffer = imhtml->text_buffer;
         GtkTextIter top;
         p_gtk_text_buffer_get_iter_at_offset(buffer, &top, 0);
+        forget_trimmed(buffer, &top);
         // marks of left gravity at the top would stay before what goes in: moved after it
         GSList *at_top = p_gtk_text_iter_get_marks(&top);
         // where the view was: the line at the top, after what goes in above it
