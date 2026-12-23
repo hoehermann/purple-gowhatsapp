@@ -97,12 +97,18 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
-			if handler.stored_since(cached.ID) {
+			stored, err := handler.stored_since(cached.ID)
+			if err != nil {
+				// not known: tried again with the file, neither its copy nor the store's taken for it till then
+				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
+				failed++
+			}
+			if stored || err != nil {
 				skipped = append(skipped, i)
 				continue
 			}
 			// with their text, as they have no line in the log known yet
-			if !handler.store_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp) {
+			if !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, true) {
 				failed++
 			}
 		}
@@ -121,15 +127,19 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	}
 }
 
-// whether the store has a message whole, or as deleted
-func (handler *Handler) stored_since(id types.MessageID) bool {
+// whether the store has a message whole, or as deleted; an error if that is not known
+func (handler *Handler) stored_since(id types.MessageID) (bool, error) {
 	store := handler.message_db()
 	if store == nil {
-		return false
+		return false, nil
 	}
 	var chat string
 	var deleted int
-	return store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &deleted) == nil && (chat != "" || deleted != 0)
+	err := store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &deleted)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil && (chat != "" || deleted != 0), err
 }
 
 // the message without its text, which Pidgin's log has
@@ -176,6 +186,11 @@ func with_text(parts *waE2E.Message, text string) {
  * quote too), the text stays here. Whether it was kept.
  */
 func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time) bool {
+	return handler.keep_message(message, id, chat, sender, source, timestamp, false)
+}
+
+// The same; one read in from the old cache file only where the store has it by its log at most, not whole nor as deleted
+func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time, imported bool) bool {
 	store := handler.message_db()
 	if store == nil || message == nil {
 		return false
@@ -185,9 +200,14 @@ func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID
 		return false
 	}
 	source_json, _ := json.Marshal(source)
+	only_new := 0
+	if imported {
+		only_new = 1
+	}
 	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts`,
-		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data))
+		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts
+		WHERE $8 = 0 OR (gowhatsapp_messages.chat = '' AND gowhatsapp_messages.deleted = 0)`,
+		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new)
 	if err != nil {
 		handler.log.Errorf("Failed to keep message %s: %v", id, err)
 		return false
@@ -321,6 +341,18 @@ func (handler *Handler) store_deletion(id types.MessageID, how int) {
 			deleted = CASE WHEN gowhatsapp_messages.deleted = $4 THEN gowhatsapp_messages.deleted ELSE excluded.deleted END`,
 			store.owner, id, how, deleted_for_me_only)
 	}
+}
+
+/*
+ * Whether the store can be asked about messages, the account logged in: the conversation is not
+ * filled from the logs further while not, as what was deleted would not be known.
+ */
+//export gowhatsapp_go_store_ready
+func gowhatsapp_go_store_ready(account *PurpleAccount) C.int {
+	if _, ok := handlers[account]; ok {
+		return 1
+	}
+	return 0
 }
 
 /*

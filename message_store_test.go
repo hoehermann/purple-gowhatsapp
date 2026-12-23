@@ -320,4 +320,15 @@ func TestImportRetryKeepsNewer(t *testing.T) {
 			t.Errorf("%s: looked up %q, not %q", id, got, want)
 		}
 	}
+	// the write itself keeps one stored whole, its lookup notwithstanding (as when that failed)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), true)
+	if got := handler.edited_text_only("OLD"); got != "новий" {
+		t.Errorf("OLD: read in over the store's, edited text %q", got)
+	}
+	// and fills one known only by its log
+	gowhatsapp_store_logged_go(handler, "LOGGED", "/nonexistent.html", 10)
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("записаний")}, "LOGGED", chat, chat, types.MessageSource{Chat: chat}, time.Now(), true)
+	if got := stored_text(t, store, "LOGGED"); got != "записаний" {
+		t.Errorf("LOGGED: read in, text %q", got)
+	}
 }

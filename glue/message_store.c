@@ -50,6 +50,19 @@ void gowhatsapp_store_logged_conv(PurpleConversation *conv, const char *id, gboo
     }
 }
 
+// Where the conversation's HTML log file ends now: -1 with none open (not so logged, or it failed)
+static long log_end(PurpleConversation *conv) {
+    GList *logs = conv->logs;
+    PurpleLog *log = logs != NULL ? g_list_last(logs)->data : NULL;
+    gboolean html = log != NULL && log->logger != NULL && purple_strequal(log->logger->id, "html");
+    PurpleLogCommonLoggerData *data = html ? log->logger_data : NULL;
+    if (data == NULL || data->file == NULL) {
+        return -1;
+    }
+    fflush(data->file);
+    return ftell(data->file);
+}
+
 /*
  * Done to a chat on another device (the phone): a message deleted for us is taken out of the
  * conversation; a chat cleared or deleted is emptied, but left open: its logs are still here. Each
@@ -81,8 +94,16 @@ void gowhatsapp_chat_action(gowhatsapp_message_t *gwamsg) {
         // logged as HTML, marked: the conversation is filled anew from the logs, after it only;
         // another format leaves no boundary there, so it is done as for an unlogged one
         if (purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
+            long before = log_end(conv);
             purple_conversation_write(conv, NULL, marked, PURPLE_MESSAGE_SYSTEM, time(NULL));
+            // libpurple tells no failure to log: known by the log growing
+            gboolean logged = log_end(conv) > MAX(before, 0);
+            // filled anew only from after the notice, if logged (see gowhatsapp_pidgin_history_cleared)
             gowhatsapp_pidgin_history_cleared(conv);
+            if (!logged) {
+                // left empty, and said again, not tried in the log again
+                purple_conversation_write(conv, NULL, marked, PURPLE_MESSAGE_SYSTEM | PURPLE_MESSAGE_NO_LOG, time(NULL));
+            }
         } else {
             // not logged, it would not stop the older logs being shown again: emptied, then said
             gowhatsapp_pidgin_history_cleared(conv);

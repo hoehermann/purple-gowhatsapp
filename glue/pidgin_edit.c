@@ -1743,6 +1743,77 @@ static line_mark *latest_at(history_state *state, gint offset, const log_place *
     return latest;
 }
 
+// Where the first of the lines read back starts, by their marks: FALSE if none is marked
+static gboolean top_offset(history_state *state, gint *top) {
+    gboolean any = FALSE;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+        gint offset = p_gtk_text_iter_get_offset(&iter);
+        if (!any || offset < *top) {
+            *top = offset;
+            any = TRUE;
+        }
+    }
+    return any;
+}
+
+/*
+ * Pidgin trims its scrollback by lines of the buffer, which may cut into a message of several: once
+ * it has (the marks of lines read back it took out left at the top), the line shown at the top,
+ * read back, is taken out, to be read back whole with those before it; one it did not cut into
+ * shows the same again. Up to where the next line starts, with the line break before that.
+ */
+static void take_out_cut(GtkIMHtml *imhtml, history_state *state) {
+    gint top;
+    if (!top_offset(state, &top)) {
+        return;
+    }
+    gint live = G_MAXINT;
+    if (state->live_mark != NULL) {
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, state->live_mark);
+        live = p_gtk_text_iter_get_offset(&iter);
+    }
+    // what came as it did shown at the top: nothing of it to read back
+    if (live <= top) {
+        return;
+    }
+    line_mark *shown = latest_at(state, top, NULL);
+    gboolean trimmed = FALSE;
+    gint next = G_MAXINT;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        GtkTextIter iter;
+        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
+        gint offset = p_gtk_text_iter_get_offset(&iter);
+        if (offset == top && line != shown && !line->taken_out) {
+            trimmed = TRUE;
+        } else if (offset > top && offset < next) {
+            next = offset;
+        }
+    }
+    if (shown == NULL || shown->taken_out || !trimmed) {
+        return;
+    }
+    GtkTextIter from, to;
+    p_gtk_text_buffer_get_iter_at_offset(state->buffer, &from, top);
+    if (live <= next) {
+        // what came as it did starts with a line break of its own, after the mark
+        p_gtk_text_buffer_get_iter_at_offset(state->buffer, &to, live);
+        if (p_gtk_text_iter_get_char(&to) == '\n') {
+            p_gtk_text_iter_forward_char(&to);
+        }
+    } else if (next != G_MAXINT) {
+        p_gtk_text_buffer_get_iter_at_offset(state->buffer, &to, next);
+    } else {
+        p_gtk_text_buffer_get_end_iter(state->buffer, &to);
+    }
+    delete_line_mark(state, shown);
+    p_gtk_imhtml_delete(imhtml, &from, &to);
+}
+
 /*
  * The first line read back, by its mark. The marks of the lines Pidgin trims away (its own
  * scrollback) stay where the text starts now, as do those of the lines taken out (deleted for us).
@@ -1754,19 +1825,8 @@ static line_mark *latest_at(history_state *state, gint offset, const log_place *
  * from before what came as it did (lines of it trimmed away have no marks to read them back by).
  */
 static line_mark *first_line(history_state *state) {
-    gint first_offset = 0;
-    gboolean any = FALSE;
-    for (guint i = 0; i < state->lines->len; i++) {
-        line_mark *line = g_ptr_array_index(state->lines, i);
-        GtkTextIter iter;
-        p_gtk_text_buffer_get_iter_at_mark(state->buffer, &iter, line->mark);
-        gint offset = p_gtk_text_iter_get_offset(&iter);
-        if (!any || offset < first_offset) {
-            first_offset = offset;
-            any = TRUE;
-        }
-    }
-    if (!any) {
+    gint first_offset;
+    if (!top_offset(state, &first_offset)) {
         return NULL;
     }
     line_mark *latest = latest_at(state, first_offset, NULL);
@@ -1947,6 +2007,11 @@ static gboolean load_earlier(gpointer data) {
         }
         return FALSE;
     }
+    // logged out: not before it logs in again, which a scroll then asks for
+    if (!gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
+        return FALSE;
+    }
+    take_out_cut(imhtml, state);
     line_mark *first = first_line(state);
     const log_place *from = first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
@@ -2043,7 +2108,7 @@ static gboolean load_later(gpointer data) {
         return FALSE;
     }
     state->idle = 0;
-    if (state->stops_short) {
+    if (state->stops_short && gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
         write_later(imhtml, state, conv, LATER_LINES, TRUE);
     }
     return FALSE;
@@ -2184,9 +2249,28 @@ static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversat
     g_ptr_array_free(lines, TRUE);
 }
 
+// Whether the logs end with the marked notice of a chat cleared, after which they are taken
+static gboolean cleared_logged(PurpleConversation *conv) {
+    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
+        return FALSE;
+    }
+    log_place after = {NULL, 0};
+    GPtrArray *paths = list_logs(conv);
+    if (paths->len > 0) {
+        set_place(&after, g_ptr_array_index(paths, paths->len - 1), G_MAXINT);
+    }
+    g_ptr_array_free(paths, TRUE);
+    GPtrArray *lines = take_older(conv, &after, 1);
+    gboolean logged = lines->len > 0 && strstr(((const taken_line *)g_ptr_array_index(lines, 0))->html, GOWHATSAPP_CLEARED_MARKER) != NULL;
+    g_ptr_array_free(lines, TRUE);
+    g_free(after.path);
+    return logged;
+}
+
 /*
  * The conversation emptied, as a chat cleared on another device: filled anew from the logs, which
- * by now end with the notice of it, marked, and so give that only.
+ * by now end with the notice of it, marked, and so give that only; left empty where they do not
+ * (not logged as HTML, or the log failed), as they would give all before it.
  */
 void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     GtkIMHtml *imhtml = get_imhtml(conv);
@@ -2206,8 +2290,7 @@ void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     history_state *state = g_new0(history_state, 1);
     state->buffer = imhtml->text_buffer;
     state->lines = g_ptr_array_new_with_free_func(line_mark_free);
-    // logged as HTML, the notice is the logs' last line, after which they are taken; not, it is left empty
-    if (purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
+    if (cleared_logged(conv)) {
         fill_newest(imhtml, state, conv);
     }
     // the earlier state goes with it
