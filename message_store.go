@@ -6,11 +6,13 @@ package main
 import "C"
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +38,8 @@ import (
  * base64, as SQLite and PostgreSQL name binary columns differently), log_end where the line ends
  * in the log, log_edit whether it is an edit's notice, which has the new text, deleted whether
  * deleted, for everyone (1) or for us (2): no more to be acted on. seq orders the messages as they
- * came, sent being to the second only: 0 for one known by its log or its deletion only.
+ * came in, as the cache did, which a word is looked up by (see stored_in_chat): 0 for one known by
+ * its log or its deletion only, or kept before the order was.
  *
  * The messages since the account came on are kept in memory too (the message cache), with their
  * text, as before; one not there is read from here.
@@ -138,7 +141,14 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				// not looked up by a word among those kept: the store's copy (edited since, say) in the
 				// cache, in its place in the file; one deleted since, or not kept whole, not
 				if !by_word {
-					if fresh := handler.stored_message(cached.ID); fresh != nil {
+					fresh, err := handler.stored_copy(cached.ID)
+					if err != nil {
+						// the file's copy kept, in the cache and in the file, for another try
+						handler.log.Errorf("Failed to read message %s back from the database: %v", cached.ID, err)
+						failed++
+						continue
+					}
+					if fresh != nil {
 						cached.Chat, cached.Sender, cached.Source, cached.Timestamp = fresh.Chat, fresh.Sender, fresh.Source, fresh.Timestamp
 						proto.Reset(&cached.Message)
 						proto.Merge(&cached.Message, &fresh.Message)
@@ -148,7 +158,9 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			// with their text, as they have no line in the log known yet
 			case !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, seq, true):
 				failed++
-				// found in the cache till read in by another try
+				// found in the cache till read in by another try; by a word, in its order among those
+				// kept, where a word is looked up among them (see find_in_chat)
+				cached.seq, cached.pending = seq, by_word
 				continue
 			case !by_word:
 				continue
@@ -491,11 +503,47 @@ func (handler *Handler) stored_deletion(id types.MessageID) int {
 	return deleted
 }
 
-// a chat cleared or deleted: its messages are gone
-func (handler *Handler) store_cleared(chat types.JID) {
+// a chat cleared or deleted, by each address it is known by: its messages are gone
+func (handler *Handler) store_cleared(chats ...types.JID) {
 	if store := handler.message_db(); store != nil {
-		store.db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat.ToNonAD().String())
+		for _, chat := range chats {
+			if _, err := store.db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat.ToNonAD().String()); err != nil {
+				handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
+			}
+		}
 	}
+}
+
+/*
+ * The addresses a chat with a person is known by: its phone number's and its LID, either of which a
+ * message may have been kept by, as the one was known for the other or not yet when it came.
+ */
+func (handler *Handler) chat_addresses(chats ...types.JID) []types.JID {
+	aliases := []types.JID{}
+	add := func(jid types.JID) {
+		jid = jid.ToNonAD()
+		if jid.IsEmpty() || slices.Contains(aliases, jid) {
+			return
+		}
+		aliases = append(aliases, jid)
+	}
+	for _, chat := range chats {
+		add(chat)
+		if handler.client == nil || handler.client.Store == nil || handler.client.Store.LIDs == nil {
+			continue
+		}
+		switch chat.Server {
+		case types.DefaultUserServer:
+			if lid, err := handler.client.Store.LIDs.GetLIDForPN(context.TODO(), chat.ToNonAD()); err == nil {
+				add(lid)
+			}
+		case types.HiddenUserServer:
+			if pn, err := handler.client.Store.LIDs.GetPNForLID(context.TODO(), chat.ToNonAD()); err == nil {
+				add(pn)
+			}
+		}
+	}
+	return aliases
 }
 
 /*
@@ -694,26 +742,35 @@ func (handler *Handler) edited_text(id types.MessageID) (string, bool) {
 
 // a message not in memory, from the store: with its text from the log; nil if not kept, or deleted
 func (handler *Handler) stored_message(id string) *CachedMessage {
+	cached, _ := handler.stored_copy(id)
+	return cached
+}
+
+// the same; nil and no error if not kept, or deleted, an error if it could not be read
+func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	store := handler.message_db()
 	if store == nil || id == "" {
-		return nil
+		return nil, nil
 	}
 	var chat, sender, source, parts, log_path string
-	var sent, log_end int64
+	var sent, log_end, seq int64
 	var log_edit, deleted int
-	err := store.db.QueryRow(`SELECT chat, sender, source, sent, parts, log_path, log_end, log_edit, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
-		store.owner, id).Scan(&chat, &sender, &source, &sent, &parts, &log_path, &log_end, &log_edit, &deleted)
+	err := store.db.QueryRow(`SELECT chat, sender, source, sent, parts, log_path, log_end, log_edit, deleted, seq FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &sender, &source, &sent, &parts, &log_path, &log_end, &log_edit, &deleted, &seq)
 	// a row with no chat has only where the log has it: never stored whole
-	if err != nil || deleted != 0 || chat == "" {
-		return nil
+	if err == sql.ErrNoRows || err == nil && (deleted != 0 || chat == "") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	cached := &CachedMessage{ID: id, Timestamp: time.Unix(sent, 0)}
+	cached := &CachedMessage{ID: id, Timestamp: time.Unix(sent, 0), seq: seq}
 	if err := proto.Unmarshal(data, &cached.Message); err != nil {
-		return nil
+		return nil, err
 	}
 	cached.Chat, _ = types.ParseJID(chat)
 	cached.Sender, _ = types.ParseJID(sender)
@@ -725,13 +782,14 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 			with_text(&cached.Message, text)
 		}
 	}
-	return cached
+	return cached, nil
 }
 
 /*
  * The newest of a chat's messages kept, as many as the cache holds, which one is looked for by a
- * word in: found newest first. As the cache read back from its file at login was before, which
- * the store took the place of (see open_message_store); NULL if none of them is.
+ * word in: found newest first, by the order they came in, as in the cache, which its file, read
+ * back at login, kept before the store took its place (see open_message_store); those kept before
+ * that order was, by the time they were sent, after them. NULL if none of them is.
  */
 func (handler *Handler) stored_in_chat(chat types.JID, found func(*CachedMessage) bool) *CachedMessage {
 	store := handler.message_db()
@@ -739,7 +797,7 @@ func (handler *Handler) stored_in_chat(chat types.JID, found func(*CachedMessage
 	if store == nil || limit <= 0 {
 		return nil
 	}
-	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY sent DESC, seq DESC LIMIT $3`,
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY seq DESC, sent DESC LIMIT $3`,
 		store.owner, chat.ToNonAD().String(), limit)
 	if err != nil {
 		handler.log.Errorf("Failed to look up the messages kept of %s: %v", chat, err)
@@ -779,11 +837,12 @@ func (handler *Handler) handle_delete_for_me(chat types.JID, id types.MessageID)
 }
 
 func (handler *Handler) handle_clear_chat(chat types.JID, deleted bool) {
+	aliases := handler.chat_addresses(chat)
 	chat = handler.lidToPn(chat, "cleared").ToNonAD()
-	handler.store_cleared(chat)
+	handler.store_cleared(aliases...)
 	// nor found in memory any more
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		if handler.cachedMessages[i].Chat.ToNonAD() == chat {
+		if slices.Contains(aliases, handler.cachedMessages[i].Chat.ToNonAD()) {
 			handler.cachedMessages = append(handler.cachedMessages[:i], handler.cachedMessages[i+1:]...)
 		}
 	}

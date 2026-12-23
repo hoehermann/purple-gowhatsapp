@@ -580,14 +580,18 @@ func TestImportOrderCacheOnly(t *testing.T) {
 		{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
 		{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
 		{ID: "GONE", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("зникла груша")}},
+		{ID: "BROKEN", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("зламана слива")}},
 	}
-	// read in by the try before, the older one failed; one edited since, one deleted
-	for _, i := range []int{1, 2} {
+	// read in by the try before, the older one failed; one edited since, one deleted, one not to be read back
+	for _, i := range []int{1, 2, 3} {
 		first := &handler.cachedMessages[i]
 		handler.keep_message(&first.Message, first.ID, chat, chat, types.MessageSource{Chat: chat}, same, int64(i+1), true)
 	}
 	handler.store_edit("NEWER", "молодша груша, нова")
 	handler.store_deleted("GONE")
+	if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = '!' WHERE message_id = 'BROKEN'`); err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(t.TempDir(), "cache.json")
 	handler.SaveCachedMessages(file)
 	handler.cachedMessages = nil
@@ -605,6 +609,103 @@ func TestImportOrderCacheOnly(t *testing.T) {
 	}
 	if m := handler.lookup_cached_message_by_substring(chat, "зникла"); m != nil {
 		t.Errorf("GONE found, deleted")
+	}
+	// the file's copy of one not read back kept, and the file for another try
+	if m := handler.lookup_cached_message_by_substring(chat, "слива"); m == nil || m.ID != "BROKEN" {
+		t.Errorf("BROKEN not found")
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file not kept for another try: %v", err)
+	}
+}
+
+// One of the old cache file failed to be read into the store: found by a word in its order among
+// those kept all the same, before an older one read in, after a newer one, and one kept since
+func TestImportPartial(t *testing.T) {
+	for _, failing := range []string{"OLDER", "NEWER"} {
+		t.Run(failing, func(t *testing.T) {
+			handler, store := test_store(t)
+			saved := stored_lookup_limit
+			defer func() { stored_lookup_limit = saved }()
+			stored_lookup_limit = func(*Handler) int { return 10 }
+			chat, _ := types.ParseJID("120363000000000000@g.us")
+			same := time.Now().Add(-time.Hour).Truncate(time.Second)
+			handler.cachedMessages = []CachedMessage{
+				{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+				{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+			}
+			file := filepath.Join(t.TempDir(), "cache.json")
+			handler.SaveCachedMessages(file)
+			handler.cachedMessages = nil
+			if _, err := store.db.Exec(`CREATE TRIGGER failing BEFORE INSERT ON gowhatsapp_messages WHEN NEW.message_id = '` + failing + `' BEGIN SELECT RAISE(ABORT, 'failing'); END`); err != nil {
+				t.Fatal(err)
+			}
+			handler.open_message_store(store.db, file)
+			found := func(needle string) string {
+				if m := handler.lookup_cached_message_by_substring(chat, needle); m != nil {
+					return m.ID
+				}
+				return "(none)"
+			}
+			if got := found("груша"); got != "NEWER" {
+				t.Errorf("found %s, not NEWER", got)
+			}
+			if m := handler.lookup_cached_message_by_id(failing); m == nil {
+				t.Errorf("%s not found by its ID", failing)
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Errorf("the file not kept for another try: %v", err)
+			}
+			handler.store_message(&waE2E.Message{Conversation: proto.String("нова груша")}, "SINCE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+			handler.cachedMessages = handler.cachedMessages[:1] // SINCE kept, not in the cache (as after a restart)
+			if got := found("груша"); got != "SINCE" {
+				t.Errorf("found %s, not SINCE", got)
+			}
+		})
+	}
+}
+
+// Messages kept looked up by a word in the order they came in, as in the cache, not by when they
+// were sent: one that came late, sent before, is the newer
+func TestWordLookupArrival(t *testing.T) {
+	handler, _ := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 1 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перша слива")}, "FIRST", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_message(&waE2E.Message{Conversation: proto.String("пізня слива")}, "LATE", chat, chat, types.MessageSource{Chat: chat}, time.Now().Add(-time.Hour))
+	if m := handler.lookup_cached_message_by_substring(chat, "слива"); m == nil || m.ID != "LATE" {
+		t.Errorf("not LATE found")
+	}
+}
+
+// A chat cleared: its messages kept by either of its addresses forgotten
+func TestClearedAliases(t *testing.T) {
+	handler, store := test_store(t)
+	pn, _ := types.ParseJID("16170000001@s.whatsapp.net")
+	lid, _ := types.ParseJID("123456789012345@lid")
+	other, _ := types.ParseJID("16170000002@s.whatsapp.net")
+	for id, chat := range map[string]types.JID{"BY_PN": pn, "BY_LID": lid, "OTHER": other} {
+		handler.store_message(&waE2E.Message{Conversation: proto.String(id)}, id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	}
+	if aliases := handler.chat_addresses(pn, pn, lid); len(aliases) != 2 {
+		t.Errorf("aliases %v", aliases)
+	}
+	handler.store_cleared(handler.chat_addresses(pn, lid)...)
+	var left []string
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		left = append(left, id)
+	}
+	rows.Close()
+	if len(left) != 1 || left[0] != "OTHER" {
+		t.Errorf("left %v", left)
 	}
 }
 
