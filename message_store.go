@@ -271,7 +271,7 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 	 * read again if changed meanwhile by its logged text dropped, to what was read but for the
 	 * text: the edit made on what is there now; any other change (a later edit) stands
 	 */
-	dropped, before := "", ""
+	dropped, first, before := "", "", ""
 	for attempt := 0; attempt < 2; attempt++ {
 		// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
 		var chat, parts, log_path string
@@ -287,9 +287,10 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 		if !kept && log_path != "" {
 			text_now = logged_text(log_path, log_end, log_edit != 0, id)
 		}
+		// or the parts as first read, only where the log has it now (a reply, whose text is not dropped)
 		if attempt == 0 {
-			before = text_now
-		} else if parts != dropped || text_now != before {
+			first, before = parts, text_now
+		} else if (parts != dropped && parts != first) || text_now != before {
 			handler.log.Warnf("Edit of message %s not kept: another was kept meanwhile.", id)
 			return
 		}

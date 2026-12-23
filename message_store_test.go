@@ -217,6 +217,21 @@ func TestEditKept(t *testing.T) {
 	if got := handler.edited_text_only("RACE"); got != "друге" {
 		t.Errorf("RACE edited, its text dropped meanwhile: edited text %q", got)
 	}
+	// a reply's line logged between the edit reading it and writing it back: its text not dropped
+	// (the line has the quote too), only where the log has it changed, the edit kept all the same
+	reply_path, reply_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:02:30)</span> <b>A Z:</b></span> &gt; цитата<br>перше<!--gowhatsapp-message REPLY-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "REPLY", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		gowhatsapp_store_logged_go(handler, id, reply_path, reply_ends[0])
+	}
+	handler.store_edit("REPLY", "друге")
+	store_edit_read = nil
+	if got := read_back("REPLY"); got != "друге" {
+		t.Errorf("REPLY edited, its line logged meanwhile: read back %q", got)
+	}
 	// a picture without a caption given one
 	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png")}}, "IMAGE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
 	handler.store_edit("IMAGE", "підпис")

@@ -9,23 +9,21 @@
  * line was just written. An edit's notice, with the new text, takes the place of its message's.
  * Only for libpurple's own loggers, which write a file.
  */
-void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char *id, gboolean edit) {
+/*
+ * The file a log of Pidgin's HTML logger is written to, open: NULL if none. The writer
+ * (purple_log_common_writer) keeps the file open, but not its name: made again as it makes it,
+ * kept where the logger's finalize frees it with the log. Only the HTML logger keeps the marks a
+ * line is found by; its plain-text one drops them.
+ */
+static const char *log_path(PurpleLog *log) {
     PurpleLogCommonLoggerData *data = log != NULL ? log->logger_data : NULL;
-    if (data == NULL || data->file == NULL || log->logger == NULL || id == NULL || id[0] == '\0') {
-        return;
+    if (data == NULL || data->file == NULL || log->logger == NULL || !purple_strequal(log->logger->id, "html")) {
+        return NULL;
     }
     if (data->path == NULL) {
-        /*
-         * The writer (purple_log_common_writer) keeps the file open, but not its name: made again
-         * as it makes it, kept where the logger's finalize frees it with the log.
-         */
-        // only Pidgin's HTML logger keeps the marks a line is found by; its plain-text one drops them
-        if (!purple_strequal(log->logger->id, "html")) {
-            return;
-        }
         char *dir = purple_log_get_log_dir(log->type, log->name, log->account);
         if (dir == NULL) {
-            return;
+            return NULL;
         }
         struct tm *tm = localtime(&log->time);
         char *tz = g_strdup(purple_escape_filename(purple_utf8_strftime("%Z", tm)));
@@ -37,6 +35,14 @@ void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char 
         g_free(tz);
         g_free(dir);
     }
+    return data->path;
+}
+
+void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char *id, gboolean edit) {
+    if (id == NULL || id[0] == '\0' || log_path(log) == NULL) {
+        return;
+    }
+    PurpleLogCommonLoggerData *data = log->logger_data;
     fflush(data->file);
     long end = ftell(data->file);
     if (end > 0) {
@@ -52,20 +58,20 @@ void gowhatsapp_store_logged_conv(PurpleConversation *conv, const char *id, gboo
 }
 
 // Where the conversation's HTML log file ends now: -1 with none open (not so logged, or it failed)
-static PurpleLogCommonLoggerData *html_log(PurpleConversation *conv) {
+// The conversation's log being written, by the HTML logger: NULL if none is open
+static PurpleLog *html_log(PurpleConversation *conv) {
     GList *logs = conv->logs;
     PurpleLog *log = logs != NULL ? g_list_last(logs)->data : NULL;
-    gboolean html = log != NULL && log->logger != NULL && purple_strequal(log->logger->id, "html");
-    PurpleLogCommonLoggerData *data = html ? log->logger_data : NULL;
-    return data != NULL && data->file != NULL ? data : NULL;
+    return log_path(log) != NULL ? log : NULL;
 }
 
 // Where the conversation's log ends now: -1 if there is none open yet
 static long log_end(PurpleConversation *conv) {
-    PurpleLogCommonLoggerData *data = html_log(conv);
-    if (data == NULL) {
+    PurpleLog *log = html_log(conv);
+    if (log == NULL) {
         return -1;
     }
+    PurpleLogCommonLoggerData *data = log->logger_data;
     fflush(data->file);
     return ftell(data->file);
 }
@@ -76,8 +82,9 @@ static long log_end(PurpleConversation *conv) {
  * the log all the same. Read back from the file.
  */
 static gboolean logged_marker(PurpleConversation *conv, long before) {
-    PurpleLogCommonLoggerData *data = html_log(conv);
-    if (data == NULL || data->path == NULL || fflush(data->file) != 0 || ferror(data->file)) {
+    PurpleLog *log = html_log(conv);
+    PurpleLogCommonLoggerData *data = log != NULL ? log->logger_data : NULL;
+    if (data == NULL || fflush(data->file) != 0 || ferror(data->file)) {
         return FALSE;
     }
     long start = MAX(before, 0);

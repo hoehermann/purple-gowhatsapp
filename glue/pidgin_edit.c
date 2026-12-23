@@ -1234,6 +1234,8 @@ typedef struct {
     log_place end;          // the first line not shown, where it stops short
     guint idle;
     gboolean cut;           // Pidgin's trim of its scrollback ended inside a line read back, the rest of it at the top
+    gboolean reread;        // that line taken out: the logs read on from before where it was followed
+    log_place after_cut;    // (see take_out_cut)
 } history_state;
 
 typedef struct {
@@ -1773,13 +1775,14 @@ static gboolean top_offset(history_state *state, gint *top) {
  * read back, is taken out, to be read back whole with those before it; one it did not cut into
  * shows the same again. Up to where the next line starts, with the line break before that.
  */
-static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state) {
+static gboolean take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state) {
     // known cut so as Pidgin trimmed (see trimming), as when the line at the top was the only one it cut
     gboolean trimmed = state->cut;
+    // known now, unless it cannot be read back yet
     state->cut = FALSE;
     gint top;
     if (!top_offset(state, &top)) {
-        return;
+        return TRUE;
     }
     gint live = G_MAXINT;
     if (state->live_mark != NULL) {
@@ -1789,7 +1792,7 @@ static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_st
     }
     // what came as it did shown at the top: nothing of it to read back
     if (live <= top) {
-        return;
+        return TRUE;
     }
     line_mark *shown = latest_at(state, top, NULL);
     gint next = G_MAXINT;
@@ -1805,7 +1808,7 @@ static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_st
         }
     }
     if (shown == NULL || shown->taken_out || !trimmed) {
-        return;
+        return TRUE;
     }
     /*
      * read back first, from the line after it in the logs: the rest of it is kept, should the log
@@ -1828,8 +1831,11 @@ static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_st
         g_ptr_array_free(again, TRUE);
     }
     if (!readable) {
-        purple_debug_warning(GOWHATSAPP_NAME, "The line cut at the top of the conversation with %s is not read back: left as it is.\n", purple_conversation_get_name(conv));
-        return;
+        // tried again as it is scrolled up again, nothing read on meanwhile; given up with its log gone
+        gboolean gone = shown->place.path == NULL || !g_file_test(shown->place.path, G_FILE_TEST_EXISTS);
+        purple_debug_warning(GOWHATSAPP_NAME, "The line cut at the top of the conversation with %s is not read back: left as it is%s.\n", purple_conversation_get_name(conv), gone ? ", its log gone" : " for now");
+        state->cut = !gone;
+        return gone;
     }
     GtkTextIter from, to;
     p_gtk_text_buffer_get_iter_at_offset(state->buffer, &from, top);
@@ -1844,8 +1850,12 @@ static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_st
     } else {
         p_gtk_text_buffer_get_end_iter(state->buffer, &to);
     }
+    // read on from the line after it, which reads it again: not from a line taken out above it (see first_line)
+    state->reread = TRUE;
+    set_place(&state->after_cut, after->path, after->line);
     delete_line_mark(state, shown);
     p_gtk_imhtml_delete(imhtml, &from, &to);
+    return TRUE;
 }
 
 /*
@@ -2045,10 +2055,13 @@ static gboolean load_earlier(gpointer data) {
     if (!gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
         return FALSE;
     }
-    take_out_cut(conv, imhtml, state);
+    if (!take_out_cut(conv, imhtml, state)) {
+        return FALSE;
+    }
     line_mark *first = first_line(state);
-    const log_place *from = first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
+    const log_place *from = state->reread ? &state->after_cut : first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
+    state->reread = FALSE;
     GtkTextIter had;
     p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &had);
     gint length = p_gtk_text_iter_get_offset(&had);
@@ -2249,6 +2262,7 @@ static void history_state_free(gpointer data) {
     g_ptr_array_free(state->lines, TRUE);
     g_free(state->live.path);
     g_free(state->end.path);
+    g_free(state->after_cut.path);
     g_free(state);
 }
 
