@@ -115,7 +115,7 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		failed := 0
 		read := len(handler.cachedMessages)
 		// those found by a word among the messages kept, as many as the cache holds (see
-		// stored_in_chat), else in the cache, as before
+		// stored_in_chat), else in the cache, in the order of the file, as before
 		by_word := stored_lookup_limit(handler) > 0
 		dropped := []int{}
 		for i := range handler.cachedMessages {
@@ -134,6 +134,16 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
 					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
 					failed++
+				}
+				// not looked up by a word among those kept: the store's copy (edited since, say) in the
+				// cache, in its place in the file; one deleted since, or not kept whole, not
+				if !by_word {
+					if fresh := handler.stored_message(cached.ID); fresh != nil {
+						cached.Chat, cached.Sender, cached.Source, cached.Timestamp = fresh.Chat, fresh.Sender, fresh.Source, fresh.Timestamp
+						proto.Reset(&cached.Message)
+						proto.Merge(&cached.Message, &fresh.Message)
+						continue
+					}
 				}
 			// with their text, as they have no line in the log known yet
 			case !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, seq, true):

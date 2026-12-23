@@ -567,6 +567,47 @@ func TestImportOrder(t *testing.T) {
 	}
 }
 
+// The same with no word looked up among the messages kept (message-cache-size 0): those of the
+// file found in the cache, in its order, the one read in before as the store has it now (edited since)
+func TestImportOrderCacheOnly(t *testing.T) {
+	handler, store := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 0 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	same := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.cachedMessages = []CachedMessage{
+		{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+		{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+		{ID: "GONE", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("зникла груша")}},
+	}
+	// read in by the try before, the older one failed; one edited since, one deleted
+	for _, i := range []int{1, 2} {
+		first := &handler.cachedMessages[i]
+		handler.keep_message(&first.Message, first.ID, chat, chat, types.MessageSource{Chat: chat}, same, int64(i+1), true)
+	}
+	handler.store_edit("NEWER", "молодша груша, нова")
+	handler.store_deleted("GONE")
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	m := handler.lookup_cached_message_by_substring(chat, "груша")
+	if m == nil || m.ID != "NEWER" || message_text(&m.Message) != "молодша груша, нова" {
+		got := "(none)"
+		if m != nil {
+			got = m.ID + " " + message_text(&m.Message)
+		}
+		t.Errorf("found %s, not NEWER as edited", got)
+	}
+	if m := handler.lookup_cached_message_by_substring(chat, "старша"); m == nil || m.ID != "OLDER" {
+		t.Errorf("OLDER not found")
+	}
+	if m := handler.lookup_cached_message_by_substring(chat, "зникла"); m != nil {
+		t.Errorf("GONE found, deleted")
+	}
+}
+
 // The order not read as the store was opened (the database failing then): read before a message
 // is kept, not ordered before those kept already
 func TestSeqFloorLate(t *testing.T) {
