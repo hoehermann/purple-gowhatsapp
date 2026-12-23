@@ -247,11 +247,19 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 	if store == nil {
 		return
 	}
-	// read again if changed meanwhile, by its logged text dropped: the edit made on what is there now
-	for attempt := 0; attempt < 3; attempt++ {
+	/*
+	 * read again if changed meanwhile by its logged text dropped, to what was read but for the
+	 * text: the edit made on what is there now; any other change (a later edit) stands
+	 */
+	dropped := ""
+	for attempt := 0; attempt < 2; attempt++ {
 		// a row with no chat has only where the log has it: never stored whole; parts "" are a text dropped
 		var chat, parts string
 		if store.db.QueryRow(`SELECT chat, parts FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`, store.owner, id).Scan(&chat, &parts) != nil || chat == "" {
+			return
+		}
+		if attempt > 0 && parts != dropped {
+			handler.log.Warnf("Edit of message %s not kept: another was kept meanwhile.", id)
 			return
 		}
 		data, err := base64.StdEncoding.DecodeString(parts)
@@ -262,6 +270,11 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 		if proto.Unmarshal(data, &message) != nil {
 			return
 		}
+		stripped, err := proto.Marshal(without_text(&message))
+		if err != nil {
+			return
+		}
+		dropped = base64.StdEncoding.EncodeToString(stripped)
 		// a caption added to a medium which had none too
 		with_text(&message, text)
 		edited, err := proto.Marshal(&message)
@@ -271,7 +284,7 @@ func (handler *Handler) store_edit(id types.MessageID, text string) {
 		if store_edit_read != nil {
 			store_edit_read(id)
 		}
-		// not over what was stored meanwhile: a deletion, or a text dropped
+		// not over what was stored meanwhile: a deletion, another edit, or a text dropped
 		result, err := store.db.Exec(`UPDATE gowhatsapp_messages SET parts = $3, log_path = '', log_end = 0, log_edit = 1 WHERE account = $1 AND message_id = $2 AND deleted = 0 AND parts = $4`,
 			store.owner, id, base64.StdEncoding.EncodeToString(edited), parts)
 		if err != nil {
@@ -352,18 +365,64 @@ func gowhatsapp_go_message_logged(account *PurpleAccount, id *C.char, path *C.ch
 	if !ok {
 		return
 	}
+	handler.store_logged(C.GoString(id), C.GoString(path), int64(end), edit != 0)
+}
+
+/*
+ * The same, kept, unless it is older than what is kept: the line of a message whose edit is kept
+ * already, or, for a message kept whole, the notice of an edit other than the text kept (told
+ * late, after the next edit was kept), which a text kept empty (a caption taken away) would give
+ * way to, as the log is read where the text kept is empty.
+ */
+func (handler *Handler) store_logged(id types.MessageID, path string, end int64, edit bool) {
 	store := handler.message_db()
 	if store == nil {
 		return
 	}
-	_, err := store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = excluded.log_edit`,
-		store.owner, C.GoString(id), C.GoString(path), int64(end), int(edit))
+	edit_flag := 0
+	if edit {
+		edit_flag = 1
+	}
+	var chat, parts string
+	var log_edit int
+	err := store.db.QueryRow(`SELECT chat, parts, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &parts, &log_edit)
+	switch {
+	case err == sql.ErrNoRows:
+		_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (account, message_id) DO NOTHING`,
+			store.owner, id, path, end, edit_flag)
+	case err == nil:
+		if !edit && log_edit != 0 {
+			return
+		}
+		if edit && chat != "" {
+			if text, ok := kept_text(parts); !ok || logged_text(path, end, true, id) != text {
+				return
+			}
+		}
+		// not over what was kept meanwhile
+		_, err = store.db.Exec(`UPDATE gowhatsapp_messages SET log_path = $3, log_end = $4, log_edit = $5 WHERE account = $1 AND message_id = $2 AND parts = $6 AND log_edit = $7`,
+			store.owner, id, path, end, edit_flag, parts, log_edit)
+	}
 	if err != nil {
-		handler.log.Errorf("Failed to keep where message %s is logged: %v", C.GoString(id), err)
+		handler.log.Errorf("Failed to keep where message %s is logged: %v", id, err)
 		return
 	}
-	handler.strip_logged_text(store, C.GoString(id))
+	handler.strip_logged_text(store, id)
+}
+
+// the text of a message's parts as kept: "" if dropped, as the log has it, or if it has none
+func kept_text(parts string) (string, bool) {
+	data, err := base64.StdEncoding.DecodeString(parts)
+	if err != nil {
+		return "", false
+	}
+	var message waE2E.Message
+	if proto.Unmarshal(data, &message) != nil {
+		return "", false
+	}
+	return message_text(&message), true
 }
 
 const log_marker_start = "<!--gowhatsapp-message "

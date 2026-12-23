@@ -21,10 +21,7 @@ func gowhatsapp_store_logged_go(handler *Handler, id string, path string, end in
 
 // the same, for an edit's notice too
 func gowhatsapp_store_logged_edit_go(handler *Handler, id string, path string, end int64, edit int) {
-	store := handler.message_db()
-	store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (account, message_id) DO UPDATE SET log_path = excluded.log_path, log_end = excluded.log_end, log_edit = excluded.log_edit`, store.owner, id, path, end, edit)
-	handler.strip_logged_text(store, id)
+	handler.store_logged(id, path, end, edit != 0)
 }
 
 // a log as libpurple's HTML logger writes it, each line's end where the store keeps it
@@ -249,6 +246,41 @@ func TestEditKept(t *testing.T) {
 	}
 	if _, known := handler.edited_text("NEVER"); known {
 		t.Errorf("NEVER: no such message, yet an edit known")
+	}
+	// a caption edited, then taken away, before the first edit's notice is logged: taken away still
+	cap_path, cap_ends := test_log(t,
+		`<span style="font-size: smaller">(10:06:00)</span><b> A Z edited the message from 10:05:00: <!--gowhatsapp-text-->перший<!--gowhatsapp-edit CAPTION--></b>`,
+	)
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png"), Caption: proto.String("нульовий")}}, "CAPTION", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("CAPTION", "перший")
+	handler.store_edit("CAPTION", "")
+	gowhatsapp_store_logged_edit_go(handler, "CAPTION", cap_path, cap_ends[0], 1)
+	if got, known := handler.edited_text("CAPTION"); got != "" || !known {
+		t.Errorf("CAPTION: taken away, the older notice logged after, edited text %q, known %v", got, known)
+	}
+	if got := read_back("CAPTION"); got != "" {
+		t.Errorf("CAPTION: taken away, the older notice logged after, read back %q", got)
+	}
+	// the original line logged after the edit was kept: still known as edited
+	late_path, late_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:07:00)</span> <b>A Z:</b></span> старе<!--gowhatsapp-message LATE-->`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("старе")}, "LATE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("LATE", "нове")
+	gowhatsapp_store_logged_go(handler, "LATE", late_path, late_ends[0])
+	if got, known := handler.edited_text("LATE"); got != "нове" || !known {
+		t.Errorf("LATE: its line logged after the edit, edited text %q, known %v", got, known)
+	}
+	// another edit kept between this one reading the message and writing it back: that one stands
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RIVAL", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "пізніше")
+	}
+	handler.store_edit("RIVAL", "раніше")
+	store_edit_read = nil
+	if got := read_back("RIVAL"); got != "пізніше" {
+		t.Errorf("RIVAL: another edit kept meanwhile, read back %q", got)
 	}
 	// deleted: nothing written back
 	handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, "GONE", chat, chat, types.MessageSource{Chat: chat}, time.Now())

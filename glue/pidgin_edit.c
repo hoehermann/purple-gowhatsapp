@@ -1416,6 +1416,53 @@ static GPtrArray *take_newer(PurpleConversation *conv, const log_place *from, gu
     return taken;
 }
 
+// The text of an edit's HTML, to tell edits apart by: a line break kept as one, other tags spaces
+static char *edit_text(const char *html) {
+    GString *text = g_string_sized_new(strlen(html));
+    for (const char *p = html; *p;) {
+        if (*p == '<') {
+            gboolean line_break = g_ascii_strncasecmp(p + 1, "br", 2) == 0 && !g_ascii_isalnum(p[3]);
+            const char *end = strchr(p, '>');
+            p = end != NULL ? end + 1 : p + strlen(p);
+            g_string_append_c(text, line_break ? '\n' : ' ');
+        } else {
+            g_string_append_c(text, *p++);
+        }
+    }
+    char *plain = purple_unescape_html(text->str);
+    g_string_free(text, TRUE);
+    return plain;
+}
+
+// Whether two texts of edits are the same, words and line breaks, however spaced
+static gboolean same_text(const char *a, const char *b) {
+    for (gboolean first = TRUE;; first = FALSE) {
+        gboolean a_break = FALSE;
+        gboolean b_break = FALSE;
+        while (g_ascii_isspace(*a)) {
+            a_break |= *a++ == '\n';
+        }
+        while (g_ascii_isspace(*b)) {
+            b_break |= *b++ == '\n';
+        }
+        if (*a == '\0' || *b == '\0') {
+            return *a == *b;
+        }
+        // between words: a line break in both, or in neither
+        if (!first && a_break != b_break) {
+            return FALSE;
+        }
+        // a word in each, the same, ending in both
+        while (*a != '\0' && !g_ascii_isspace(*a) && *a == *b) {
+            a++;
+            b++;
+        }
+        if (!(*a == '\0' || g_ascii_isspace(*a)) || !(*b == '\0' || g_ascii_isspace(*b))) {
+            return FALSE;
+        }
+    }
+}
+
 /*
  * A line of the log written at the mark (of right gravity, so after what goes in), with a line
  * break before it or after it, its marks set where the log says which message it is, and its
@@ -1449,7 +1496,7 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
         if (deleted || gowhatsapp_pidgin_write_edit(conv, edited_id, new_text)) {
             // a deleted one too (with no text), so that its edit is not made from the store below
             // either; else the text made, for a later edit to be made from there (see write_lines)
-            g_hash_table_insert(edited, g_strdup(edited_id), deleted ? NULL : plain_text(new_text));
+            g_hash_table_insert(edited, g_strdup(edited_id), deleted ? NULL : edit_text(new_text));
             // from the ": " before the new text
             char *from = text - html >= 2 && g_str_has_prefix(text - 2, ": ") ? text - 2 : text;
             memmove(from, rest, strlen(rest) + 1);
@@ -1503,29 +1550,6 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
     return id;
 }
 
-// Whether two texts have the same words, however spaced (tags are spaces in plain_text)
-static gboolean same_words(const char *a, const char *b) {
-    for (;;) {
-        while (g_ascii_isspace(*a)) {
-            a++;
-        }
-        while (g_ascii_isspace(*b)) {
-            b++;
-        }
-        if (*a == '\0' || *b == '\0') {
-            return *a == *b;
-        }
-        // a word in each, the same, ending in both
-        while (*a != '\0' && !g_ascii_isspace(*a) && *a == *b) {
-            a++;
-            b++;
-        }
-        if (!(*a == '\0' || g_ascii_isspace(*a)) || !(*b == '\0' || g_ascii_isspace(*b))) {
-            return FALSE;
-        }
-    }
-}
-
 // The lines, newest first, written at the mark, oldest first, line breaks between
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
@@ -1571,8 +1595,8 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
         }
         char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), (char *)id);
         if (text != NULL) {
-            char *plain = plain_text(text);
-            if (!found || !same_words(plain, made)) {
+            char *plain = edit_text(text);
+            if (!found || !same_text(plain, made)) {
                 gowhatsapp_pidgin_write_edit(conv, id, text);
             }
             g_free(plain);
