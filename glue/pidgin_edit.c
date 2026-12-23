@@ -143,6 +143,8 @@ static gulong popup_hook = 0;
 #define MARK_PART_END "gowhatsapp-part-end-"
 // where the part's text starts, after its header: what a deletion for everyone strikes out
 #define MARK_PART_BODY "gowhatsapp-part-body-"
+// with the buffer, for a message struck out (deleted for everyone, kept so): its parts written later too
+#define STRUCK_KEY "gowhatsapp-struck-"
 // put before a message's text as it is written, to find where it starts; gone once found, a word joiner, which shows as nothing, should it stay
 #define BODY_MARKER "\xe2\x81\xa0"
 // with each edited message's buffer: its latest text, as HTML, against which the next edit is compared
@@ -563,6 +565,9 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
         p_gtk_text_buffer_get_iter_at_mark(buffer, &to, end_mark);
     }
     if (keep) {
+        char *key = g_strconcat(STRUCK_KEY, id, NULL);
+        g_object_set_data_full(G_OBJECT(buffer), key, GINT_TO_POINTER(TRUE), NULL);
+        g_free(key);
         // GtkIMHtml's own, as for <s>: a tag of ours would need a name, as GtkIMHtml compares the
         // names of all tags when it draws, and crashes on one without (so tdlib-purple found)
         if (whole) {
@@ -654,6 +659,9 @@ void gowhatsapp_pidgin_delete_message(PurpleConversation *conv, const char *id, 
             p_gtk_text_buffer_delete_mark(buffer, mark);
         }
     }
+    char *struck_key = g_strconcat(STRUCK_KEY, id, NULL);
+    g_object_set_data(G_OBJECT(buffer), struck_key, NULL);
+    g_free(struck_key);
 }
 
 // The chat a conversation is with, as Go knows it
@@ -1637,6 +1645,12 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         p_gtk_text_buffer_get_iter_at_mark(buffer, &from, part_start);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &text_start, part_body);
         add_part(buffer, id, &from, &text_start, &where);
+        // a part of a message struck out already, read from the logs after it (as they are scrolled up)
+        char *struck_key = g_strconcat(STRUCK_KEY, id, NULL);
+        if (later_part && g_object_get_data(G_OBJECT(buffer), struck_key) != NULL && p_gtk_text_iter_compare(&text_start, &where) < 0) {
+            p_gtk_text_buffer_apply_tag_by_name(buffer, "STRIKE", &text_start, &where);
+        }
+        g_free(struck_key);
         p_gtk_text_buffer_delete_mark(buffer, part_start);
         p_gtk_text_buffer_delete_mark(buffer, part_body);
     } else {
