@@ -398,10 +398,21 @@ static char *tint_background(GtkWidget *widget, guint16 red, guint16 green, guin
 #undef MIX
 }
 
+// The words of HTML as mark_changes takes the new text's: each tag a break between them, dropped,
+// not purple_markup_strip_html's, which writes a link as "text (URL)"
 static char *plain_text(const char *html) {
-    char *stripped = purple_markup_strip_html(html);
-    char *text = purple_unescape_html(stripped);
-    g_free(stripped);
+    GString *stripped = g_string_sized_new(strlen(html));
+    for (const char *p = html; *p;) {
+        if (*p == '<') {
+            const char *end = strchr(p, '>');
+            p = end != NULL ? end + 1 : p + strlen(p);
+            g_string_append_c(stripped, ' ');
+        } else {
+            g_string_append_c(stripped, *p++);
+        }
+    }
+    char *text = purple_unescape_html(stripped->str);
+    g_string_free(stripped, TRUE);
     return text;
 }
 
@@ -1492,6 +1503,29 @@ static char *write_logged_line(PurpleConversation *conv, GtkIMHtml *imhtml, hist
     return id;
 }
 
+// Whether two texts have the same words, however spaced (tags are spaces in plain_text)
+static gboolean same_words(const char *a, const char *b) {
+    for (;;) {
+        while (g_ascii_isspace(*a)) {
+            a++;
+        }
+        while (g_ascii_isspace(*b)) {
+            b++;
+        }
+        if (*a == '\0' || *b == '\0') {
+            return *a == *b;
+        }
+        // a word in each, the same, ending in both
+        while (*a != '\0' && !g_ascii_isspace(*a) && *a == *b) {
+            a++;
+            b++;
+        }
+        if (!(*a == '\0' || g_ascii_isspace(*a)) || !(*b == '\0' || g_ascii_isspace(*b))) {
+            return FALSE;
+        }
+    }
+}
+
 // The lines, newest first, written at the mark, oldest first, line breaks between
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
@@ -1513,22 +1547,40 @@ static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_sta
      * and was written already, the message not yet; or none was logged): the edit made where the
      * message is, as the store of messages has it, unless that is the text made already
      */
+    GPtrArray *reconciled = g_ptr_array_new();
+    GHashTable *marked_here = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint i = 0; i < ids->len; i++) {
+        g_ptr_array_add(reconciled, g_ptr_array_index(ids, i));
+        g_hash_table_add(marked_here, g_ptr_array_index(ids, i));
+    }
+    // and those shown before, which notices among them edited (to an older edit, it may be)
+    GHashTableIter each;
+    gpointer key, value;
+    g_hash_table_iter_init(&each, edited);
+    while (g_hash_table_iter_next(&each, &key, &value)) {
+        if (value != NULL && !g_hash_table_contains(marked_here, key) && get_mark(imhtml->text_buffer, MARK_START, key) != NULL) {
+            g_ptr_array_add(reconciled, key);
+        }
+    }
+    for (guint i = 0; i < reconciled->len; i++) {
+        const char *id = g_ptr_array_index(reconciled, i);
         gpointer made = NULL;
-        gboolean found = g_hash_table_lookup_extended(edited, g_ptr_array_index(ids, i), NULL, &made);
+        gboolean found = g_hash_table_lookup_extended(edited, id, NULL, &made);
         if (found && made == NULL) {
             continue;
         }
-        char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), g_ptr_array_index(ids, i));
+        char *text = gowhatsapp_go_edited_text(purple_conversation_get_account(conv), (char *)id);
         if (text != NULL) {
             char *plain = plain_text(text);
-            if (!found || strcmp(plain, made) != 0) {
-                gowhatsapp_pidgin_write_edit(conv, g_ptr_array_index(ids, i), text);
+            if (!found || !same_words(plain, made)) {
+                gowhatsapp_pidgin_write_edit(conv, id, text);
             }
             g_free(plain);
             g_free(text);
         }
     }
+    g_ptr_array_free(reconciled, TRUE);
+    g_hash_table_destroy(marked_here);
     g_hash_table_destroy(edited);
     /*
      * The messages deleted since they were logged, as the store of messages has them: struck out
@@ -2081,6 +2133,10 @@ void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     history_state *old = g_object_get_data(G_OBJECT(imhtml), HISTORY_KEY);
     while (old != NULL && old->lines->len > 0) {
         delete_line_mark(old, g_ptr_array_index(old->lines, old->lines->len - 1));
+    }
+    if (old != NULL && old->live_mark != NULL) {
+        p_gtk_text_buffer_delete_mark(old->buffer, old->live_mark);
+        old->live_mark = NULL;
     }
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
     history_state *state = g_new0(history_state, 1);

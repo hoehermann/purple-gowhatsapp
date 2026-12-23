@@ -92,10 +92,13 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			return
 		}
 		failed := 0
+		read := len(handler.cachedMessages)
+		skipped := []int{}
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
 			if handler.stored_since(cached.ID) {
+				skipped = append(skipped, i)
 				continue
 			}
 			// with their text, as they have no line in the log known yet
@@ -103,13 +106,17 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				failed++
 			}
 		}
+		// nor is the file's older one found in the cache before the store's
+		for i := len(skipped) - 1; i >= 0; i-- {
+			handler.cachedMessages = append(handler.cachedMessages[:skipped[i]], handler.cachedMessages[skipped[i]+1:]...)
+		}
 		if failed > 0 {
 			// the file kept, read in again next time; those read in already are not doubled
-			handler.log.Errorf("Failed to read %d of the %d cached messages from %s into the database: it is kept for another try.", failed, len(handler.cachedMessages), old_file)
+			handler.log.Errorf("Failed to read %d of the %d cached messages from %s into the database: it is kept for another try.", failed, read, old_file)
 		} else if err := os.Rename(old_file, old_file+".imported"); err != nil {
 			handler.log.Errorf("Failed to rename %s once read: %v", old_file, err)
 		} else {
-			handler.log.Infof("Read %d cached messages from %s into the database.", len(handler.cachedMessages), old_file)
+			handler.log.Infof("Read %d cached messages from %s into the database.", read, old_file)
 		}
 	}
 }
@@ -369,9 +376,15 @@ const log_header_end = "</b></span> "
  * marks: "" if the log has it no more.
  */
 func logged_text(path string, end int64, edit bool, id string) string {
+	text, _ := read_logged(path, end, edit, id)
+	return text
+}
+
+// the same, and whether the log has the line at all
+func read_logged(path string, end int64, edit bool, id string) (string, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer file.Close()
 	const most = 256 * 1024 // no line is longer
@@ -381,7 +394,7 @@ func logged_text(path string, end int64, edit bool, id string) string {
 	}
 	buffer := make([]byte, end-start)
 	if _, err := file.ReadAt(buffer, start); err != nil && err != io.EOF {
-		return ""
+		return "", false
 	}
 	content := strings.TrimRight(string(buffer), "\r\n")
 	line := content[strings.LastIndex(content, "\n")+1:]
@@ -390,13 +403,13 @@ func logged_text(path string, end int64, edit bool, id string) string {
 		from := strings.Index(line, text_marker)
 		to := strings.Index(line, edit_marker_start+id+"-->")
 		if from < 0 || to < from {
-			return ""
+			return "", false
 		}
 		html = line[from+len(text_marker) : to]
 	} else {
 		to := strings.Index(line, log_marker_start+id+"-->")
 		if to < 0 {
-			return ""
+			return "", false
 		}
 		html = line[:to]
 		// a medium's caption follows its link
@@ -407,7 +420,7 @@ func logged_text(path string, end int64, edit bool, id string) string {
 		}
 	}
 	text, _, _ := decompose_html(html)
-	return text
+	return text, true
 }
 
 /*
@@ -421,18 +434,19 @@ func gowhatsapp_go_edited_text(account *PurpleAccount, id *C.char) *C.char {
 	if !ok {
 		return nil
 	}
-	text := handler.edited_text(C.GoString(id))
-	if text == "" {
+	// "" for a caption taken away by the edit
+	text, known := handler.edited_text(C.GoString(id))
+	if !known {
 		return nil
 	}
 	return C.CString(escape_text(text))
 }
 
 // the text as last edited, in WhatsApp's marks: "" if not edited, or not known
-func (handler *Handler) edited_text(id types.MessageID) string {
+func (handler *Handler) edited_text(id types.MessageID) (string, bool) {
 	store := handler.message_db()
 	if store == nil {
-		return ""
+		return "", false
 	}
 	var parts, log_path string
 	var log_end int64
@@ -440,20 +454,21 @@ func (handler *Handler) edited_text(id types.MessageID) string {
 	// none of a message deleted since
 	if store.db.QueryRow(`SELECT parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0`,
 		store.owner, id).Scan(&parts, &log_path, &log_end, &log_edit) != nil || log_edit == 0 {
-		return ""
-	}
-	if log_path != "" {
-		return logged_text(log_path, log_end, true, id)
+		return "", false
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var message waE2E.Message
 	if proto.Unmarshal(data, &message) != nil {
-		return ""
+		return "", false
 	}
-	return message_text(&message)
+	// the text kept, unless dropped as the log has it: newer than a notice logged of an older edit
+	if text := message_text(&message); text != "" || log_path == "" {
+		return text, true
+	}
+	return read_logged(log_path, log_end, true, id)
 }
 
 // a message not in memory, from the store: with its text from the log; nil if not kept, or deleted
@@ -482,9 +497,10 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 	cached.Chat, _ = types.ParseJID(chat)
 	cached.Sender, _ = types.ParseJID(sender)
 	json.Unmarshal([]byte(source), &cached.Source)
-	// its text as kept, else (dropped, the log having it) from the log; an edit's from its notice
-	if log_path != "" && (log_edit != 0 || message_text(&cached.Message) == "") {
-		if text := logged_text(log_path, log_end, log_edit != 0, id); text != "" {
+	// its text as kept (newer than a notice logged of an older edit), else (dropped, the log
+	// having it) from the log; an edit's from its notice
+	if log_path != "" && message_text(&cached.Message) == "" {
+		if text, ok := read_logged(log_path, log_end, log_edit != 0, id); ok && text != "" {
 			with_text(&cached.Message, text)
 		}
 	}

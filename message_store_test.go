@@ -183,7 +183,7 @@ func TestEditKept(t *testing.T) {
 		t.Errorf("PLAIN edited, no notice: read back %q", got)
 	}
 	// and known as edited, for the conversation filled from the logs
-	if got := handler.edited_text("PLAIN"); got != "третє" {
+	if got := handler.edited_text_only("PLAIN"); got != "третє" {
 		t.Errorf("PLAIN edited, no notice: edited text %q", got)
 	}
 	// a strip read before the edit came does not take its text
@@ -200,7 +200,7 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("PLAIN"); got != "друге" {
 		t.Errorf("PLAIN edited, notice logged: read back %q", got)
 	}
-	if got := handler.edited_text("PLAIN"); got != "друге" {
+	if got := handler.edited_text_only("PLAIN"); got != "друге" {
 		t.Errorf("PLAIN edited, notice logged: edited text %q", got)
 	}
 	// its logged text dropped between the edit reading the message and writing it back: made again on that
@@ -217,7 +217,7 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("RACE"); got != "друге" {
 		t.Errorf("RACE edited, its text dropped meanwhile: read back %q", got)
 	}
-	if got := handler.edited_text("RACE"); got != "друге" {
+	if got := handler.edited_text_only("RACE"); got != "друге" {
 		t.Errorf("RACE edited, its text dropped meanwhile: edited text %q", got)
 	}
 	// a picture without a caption given one
@@ -226,11 +226,66 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("IMAGE"); got != "підпис" {
 		t.Errorf("IMAGE: caption read back %q", got)
 	}
+	// edited twice before the first edit's notice is logged: the latest kept, for both readers
+	two_path, two_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:03:00)</span> <b>A Z:</b></span> раз<!--gowhatsapp-message TWICE-->`,
+		`<span style="font-size: smaller">(10:04:00)</span><b> A Z edited the message from 10:03:00: <!--gowhatsapp-text-->два<!--gowhatsapp-edit TWICE--></b>`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("раз")}, "TWICE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "TWICE", two_path, two_ends[0])
+	handler.store_edit("TWICE", "два")
+	handler.store_edit("TWICE", "три")
+	gowhatsapp_store_logged_edit_go(handler, "TWICE", two_path, two_ends[1], 1)
+	if got := read_back("TWICE"); got != "три" {
+		t.Errorf("TWICE: the older notice logged after the latest edit, read back %q", got)
+	}
+	if got := handler.edited_text_only("TWICE"); got != "три" {
+		t.Errorf("TWICE: the older notice logged after the latest edit, edited text %q", got)
+	}
+	// a caption taken away: known as an edit, to nothing
+	handler.store_edit("IMAGE", "")
+	if got, known := handler.edited_text("IMAGE"); got != "" || !known {
+		t.Errorf("IMAGE: caption taken away, edited text %q, known %v", got, known)
+	}
+	if _, known := handler.edited_text("NEVER"); known {
+		t.Errorf("NEVER: no such message, yet an edit known")
+	}
 	// deleted: nothing written back
 	handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, "GONE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
 	handler.store_deleted("GONE")
 	handler.store_edit("GONE", "стало")
 	if got := stored_text(t, store, "GONE"); got != "" {
 		t.Errorf("GONE: deleted, yet %q written back", got)
+	}
+}
+
+// edited_text, the text alone
+func (handler *Handler) edited_text_only(id string) string {
+	text, _ := handler.edited_text(id)
+	return text
+}
+
+// A cache file read in again (an earlier try failed) has an older copy of a message edited since: neither stored nor looked up
+func TestImportRetryKeepsNewer(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("старий")}, "OLD", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("OLD", "новий")
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.cachedMessages = []CachedMessage{
+		{ID: "OLD", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("старий")}},
+		{ID: "FRESH", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("свіжий")}},
+	}
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	for id, want := range map[string]string{"OLD": "новий", "FRESH": "свіжий"} {
+		got := "(none)"
+		if m := handler.lookup_cached_message_by_id(id); m != nil {
+			got = message_text(&m.Message)
+		}
+		if got != want {
+			t.Errorf("%s: looked up %q, not %q", id, got, want)
+		}
 	}
 }
