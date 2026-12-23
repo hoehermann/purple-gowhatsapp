@@ -297,6 +297,17 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("RIVAL"); got != "пізніше" {
 		t.Errorf("RIVAL: another edit kept meanwhile, read back %q", got)
 	}
+	// another edit kept meanwhile which put back the text as first read: that one stands all the same
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "BACK", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "перше")
+	}
+	handler.store_edit("BACK", "друге")
+	store_edit_read = nil
+	if got := read_back("BACK"); got != "перше" {
+		t.Errorf("BACK: another edit kept meanwhile, the text as it was, read back %q", got)
+	}
 	// another edit kept, logged and its text dropped, between this one reading the message and
 	// writing it back: the parts are as they were, yet that one stands
 	re_path, re_ends := test_log(t,

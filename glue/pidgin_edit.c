@@ -2061,7 +2061,10 @@ static gboolean load_earlier(gpointer data) {
     line_mark *first = first_line(state);
     const log_place *from = state->reread ? &state->after_cut : first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
-    state->reread = FALSE;
+    // the line taken out read back, or read from there again as it is scrolled up again
+    if (lines->len > 0) {
+        state->reread = FALSE;
+    }
     GtkTextIter had;
     p_gtk_text_buffer_get_end_iter(imhtml->text_buffer, &had);
     gint length = p_gtk_text_iter_get_offset(&had);
