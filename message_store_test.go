@@ -282,6 +282,44 @@ func TestEditKept(t *testing.T) {
 	if got := read_back("RIVAL"); got != "пізніше" {
 		t.Errorf("RIVAL: another edit kept meanwhile, read back %q", got)
 	}
+	// another edit kept, logged and its text dropped, between this one reading the message and
+	// writing it back: the parts are as they were, yet that one stands
+	re_path, re_ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:08:00)</span> <b>A Z:</b></span> перше<!--gowhatsapp-message RESTRIP-->`,
+		`<span style="font-size: smaller">(10:09:00)</span><b> A Z edited the message from 10:08:00: <!--gowhatsapp-text-->пізніше<!--gowhatsapp-edit RESTRIP--></b>`,
+	)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перше")}, "RESTRIP", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	gowhatsapp_store_logged_go(handler, "RESTRIP", re_path, re_ends[0])
+	store_edit_read = func(id types.MessageID) {
+		store_edit_read = nil
+		handler.store_edit(id, "пізніше")
+		gowhatsapp_store_logged_edit_go(handler, id, re_path, re_ends[1], 1)
+	}
+	handler.store_edit("RESTRIP", "раніше")
+	store_edit_read = nil
+	if got := handler.edited_text_only("RESTRIP"); got != "пізніше" {
+		t.Errorf("RESTRIP: another edit kept, logged and dropped meanwhile, edited text %q", got)
+	}
+	// a caption taken away, then given again, that logged and dropped: the older notice, of it
+	// taken away, logged after does not take it away again
+	again_path, again_ends := test_log(t,
+		`<span style="font-size: smaller">(10:11:00)</span><b> A Z edited the message from 10:10:00: <!--gowhatsapp-text--><!--gowhatsapp-edit AGAIN--></b>`,
+		`<span style="font-size: smaller">(10:12:00)</span><b> A Z edited the message from 10:10:00: <!--gowhatsapp-text-->знову<!--gowhatsapp-edit AGAIN--></b>`,
+	)
+	handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png"), Caption: proto.String("спершу")}}, "AGAIN", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_edit("AGAIN", "")
+	handler.store_edit("AGAIN", "знову")
+	gowhatsapp_store_logged_edit_go(handler, "AGAIN", again_path, again_ends[1], 1)
+	if got := stored_text(t, store, "AGAIN"); got != "" {
+		t.Errorf("AGAIN: caption %q kept, the notice having it", got)
+	}
+	gowhatsapp_store_logged_edit_go(handler, "AGAIN", again_path, again_ends[0], 1)
+	if got, known := handler.edited_text("AGAIN"); got != "знову" || !known {
+		t.Errorf("AGAIN: the older notice logged after, edited text %q, known %v", got, known)
+	}
+	if got := read_back("AGAIN"); got != "знову" {
+		t.Errorf("AGAIN: the older notice logged after, read back %q", got)
+	}
 	// deleted: nothing written back
 	handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, "GONE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
 	handler.store_deleted("GONE")
