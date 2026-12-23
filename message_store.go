@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -29,12 +30,13 @@ import (
  * message:
  *
  *   gowhatsapp_messages(account, message_id, chat, sender, source, sent, parts, log_path, log_end,
- *                       log_edit, deleted)
+ *                       log_edit, deleted, seq)
  *
  * source the whatsmeow MessageSource (JSON), parts the message, its text dropped once logged (protobuf, in
  * base64, as SQLite and PostgreSQL name binary columns differently), log_end where the line ends
  * in the log, log_edit whether it is an edit's notice, which has the new text, deleted whether
- * deleted, for everyone (1) or for us (2): no more to be acted on.
+ * deleted, for everyone (1) or for us (2): no more to be acted on. seq orders the messages as they
+ * came, sent being to the second only: 0 for one known by its log or its deletion only.
  *
  * The messages since the account came on are kept in memory too (the message cache), with their
  * text, as before; one not there is read from here.
@@ -51,6 +53,7 @@ const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 	log_end    BIGINT NOT NULL DEFAULT 0,
 	log_edit   INTEGER NOT NULL DEFAULT 0,
 	deleted    INTEGER NOT NULL DEFAULT 0,
+	seq        BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY (account, message_id)
 )`
 
@@ -78,6 +81,16 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 	if _, err := db.Exec(messages_schema); err != nil {
 		handler.log.Errorf("Failed to make the table of messages: %v", err)
 		// nor is a database bound before, as one the account used to log in with, used any more
+		message_dbs.Lock()
+		delete(message_dbs.stores, handler.account)
+		message_dbs.Unlock()
+		return
+	}
+	// a table made before its rows had their order: given it, 0 for those in it
+	if rows, err := db.Query(`SELECT seq FROM gowhatsapp_messages WHERE 1 = 0`); err == nil {
+		rows.Close()
+	} else if _, err := db.Exec(`ALTER TABLE gowhatsapp_messages ADD COLUMN seq BIGINT NOT NULL DEFAULT 0`); err != nil {
+		handler.log.Errorf("Failed to add the order of messages to their table: %v", err)
 		message_dbs.Lock()
 		delete(message_dbs.stores, handler.account)
 		message_dbs.Unlock()
@@ -123,6 +136,22 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			handler.log.Errorf("Failed to rename %s once read: %v", old_file, err)
 		} else {
 			handler.log.Infof("Read %d cached messages from %s into the database.", read, old_file)
+		}
+	}
+}
+
+// The order messages came in, across restarts: the time, in nanoseconds, made to grow
+var last_seq atomic.Int64
+
+func next_seq() int64 {
+	for {
+		last := last_seq.Load()
+		seq := time.Now().UnixNano()
+		if seq <= last {
+			seq = last + 1
+		}
+		if last_seq.CompareAndSwap(last, seq) {
+			return seq
 		}
 	}
 }
@@ -204,10 +233,12 @@ func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID,
 	if imported {
 		only_new = 1
 	}
-	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts
+	// its place in the order as it first came, kept as it is kept again
+	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts, seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $9)
+		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts,
+			seq = CASE WHEN gowhatsapp_messages.seq = 0 THEN excluded.seq ELSE gowhatsapp_messages.seq END
 		WHERE gowhatsapp_messages.deleted = 0 AND ($8 = 0 OR gowhatsapp_messages.chat = '')`,
-		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new)
+		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new, next_seq())
 	if err != nil {
 		handler.log.Errorf("Failed to keep message %s: %v", id, err)
 		return false
@@ -641,7 +672,7 @@ func (handler *Handler) stored_in_chat(chat types.JID, found func(*CachedMessage
 	if store == nil || limit <= 0 {
 		return nil
 	}
-	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY sent DESC LIMIT $3`,
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY sent DESC, seq DESC LIMIT $3`,
 		store.owner, chat.ToNonAD().String(), limit)
 	if err != nil {
 		handler.log.Errorf("Failed to look up the messages kept of %s: %v", chat, err)

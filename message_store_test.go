@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -470,13 +471,49 @@ func TestWordLookupStored(t *testing.T) {
 	if got := found(handler.lookup_cached_message_by_substring(other, "яблуко")); got != "ELSE" {
 		t.Errorf("other chat: found %s, not ELSE", got)
 	}
-	// beyond as many as the cache holds
-	limit = 2
+	// two in the same second, as WhatsApp's times go: the one that came later found
+	same := next()
+	handler.store_message(&waE2E.Message{Conversation: proto.String("перша вишня")}, "CHERRY1", chat, chat, types.MessageSource{Chat: chat}, same)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("друга вишня")}, "CHERRY2", chat, chat, types.MessageSource{Chat: chat}, same)
+	if got := found(handler.lookup_cached_message_by_substring(chat, "вишня")); got != "CHERRY2" {
+		t.Errorf("same second: found %s, not CHERRY2", got)
+	}
+	// beyond as many as the cache holds (the two above among the newest now)
+	limit = 4
 	if got := found(handler.lookup_cached_message_by_substring(chat, "яблуко")); got != "(none)" {
 		t.Errorf("beyond the limit: found %s", got)
 	}
 	limit = 0
 	if got := found(handler.lookup_cached_message_by_substring(chat, "груша")); got != "(none)" {
 		t.Errorf("no cache: found %s", got)
+	}
+}
+
+// A table made before its rows had their order is given it, the rows in it kept
+func TestSeqAdded(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(strings.Replace(messages_schema, "\tseq        BIGINT NOT NULL DEFAULT 0,\n", "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat) VALUES ('16170000000@s.whatsapp.net', 'OLD', '120363000000000000@g.us')`); err != nil {
+		t.Fatal(err)
+	}
+	handler := &Handler{account: new(PurpleAccount), username: "16170000000@s.whatsapp.net", log: waLog.Noop}
+	handler.open_message_store(db, filepath.Join(t.TempDir(), "none.json"))
+	if handler.message_db() == nil {
+		t.Fatal("no store")
+	}
+	var seq int64
+	if err := db.QueryRow(`SELECT seq FROM gowhatsapp_messages WHERE message_id = 'OLD'`).Scan(&seq); err != nil || seq != 0 {
+		t.Errorf("old row: seq %d, %v", seq, err)
+	}
+	// and opened again, as it is now
+	handler.open_message_store(db, filepath.Join(t.TempDir(), "none.json"))
+	if handler.message_db() == nil {
+		t.Fatal("no store opened again")
 	}
 }
