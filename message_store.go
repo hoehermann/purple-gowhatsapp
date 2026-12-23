@@ -60,6 +60,8 @@ const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 type message_db struct {
 	db    *sql.DB
 	owner string
+	floor sync.Mutex
+	known bool // whether the order goes on from the latest kept yet (see store_message)
 }
 
 var message_dbs = struct {
@@ -96,15 +98,14 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		message_dbs.Unlock()
 		return
 	}
+	store := &message_db{db: db, owner: handler.username}
 	message_dbs.Lock()
-	message_dbs.stores[handler.account] = &message_db{db: db, owner: handler.username}
+	message_dbs.stores[handler.account] = store
 	message_dbs.Unlock()
-	// the order goes on from the latest kept, the clock set back since notwithstanding
-	var top sql.NullInt64
-	if err := db.QueryRow(`SELECT MAX(seq) FROM gowhatsapp_messages`).Scan(&top); err != nil {
+	// the order goes on from the latest kept, the clock set back since notwithstanding; else read
+	// before a message is kept (see store_message)
+	if err := store.read_floor(); err != nil {
 		handler.log.Errorf("Failed to read the order of messages kept: %v", err)
-	} else if top.Valid {
-		raise_seq(top.Int64)
 	}
 	if _, err := os.Stat(old_file); err == nil {
 		// a file not read whole is kept, for another try
@@ -113,29 +114,40 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		}
 		failed := 0
 		read := len(handler.cachedMessages)
-		skipped := []int{}
+		// those found by a word among the messages kept, as many as the cache holds (see
+		// stored_in_chat), else in the cache, as before
+		by_word := stored_lookup_limit(handler) > 0
+		dropped := []int{}
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
+			// in the order of the file, the same on each try, before those that came since
+			seq := int64(i + 1)
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
 			stored, err := handler.stored_since(cached.ID)
-			if err != nil {
+			switch {
+			case err != nil:
 				// not known: tried again with the file, neither its copy nor the store's taken for it till then
 				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
 				failed++
-			}
-			if stored || err != nil {
-				skipped = append(skipped, i)
+			case stored:
+				// its place in the order the file's too, which an earlier revision's try made the time it was read in
+				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
+					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
+					failed++
+				}
+			// with their text, as they have no line in the log known yet
+			case !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, seq, true):
+				failed++
+				// found in the cache till read in by another try
+				continue
+			case !by_word:
 				continue
 			}
-			// with their text, as they have no line in the log known yet; in the order of the file, the
-			// same on each try, before those that came since (see next_seq)
-			if !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, int64(i+1), true) {
-				failed++
-			}
+			// the store's copy looked up, by its ID or a word, in its order among the messages kept since
+			dropped = append(dropped, i)
 		}
-		// nor is the file's older one found in the cache before the store's
-		for i := len(skipped) - 1; i >= 0; i-- {
-			handler.cachedMessages = append(handler.cachedMessages[:skipped[i]], handler.cachedMessages[skipped[i]+1:]...)
+		for i := len(dropped) - 1; i >= 0; i-- {
+			handler.cachedMessages = append(handler.cachedMessages[:dropped[i]], handler.cachedMessages[dropped[i]+1:]...)
 		}
 		if failed > 0 {
 			// the file kept, read in again next time; those read in already are not doubled
@@ -149,8 +161,26 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 }
 
 // The order messages came in, across restarts: the time, in nanoseconds, made to grow, past the
-// latest kept too (see open_message_store)
+// latest kept too (see read_floor)
 var last_seq atomic.Int64
+
+// the order to go on from the latest kept, once, the clock set back since notwithstanding
+func (store *message_db) read_floor() error {
+	store.floor.Lock()
+	defer store.floor.Unlock()
+	if store.known {
+		return nil
+	}
+	var top sql.NullInt64
+	if err := store.db.QueryRow(`SELECT MAX(seq) FROM gowhatsapp_messages`).Scan(&top); err != nil {
+		return err
+	}
+	if top.Valid {
+		raise_seq(top.Int64)
+	}
+	store.known = true
+	return nil
+}
 
 func raise_seq(floor int64) {
 	for {
@@ -233,6 +263,15 @@ func with_text(parts *waE2E.Message, text string) {
  * quote too), the text stays here. Whether it was kept.
  */
 func (handler *Handler) store_message(message *waE2E.Message, id types.MessageID, chat types.JID, sender types.JID, source types.MessageSource, timestamp time.Time) bool {
+	store := handler.message_db()
+	if store == nil {
+		return false
+	}
+	// not ordered before those kept already: as the database fails, not kept now either
+	if err := store.read_floor(); err != nil {
+		handler.log.Errorf("Failed to keep message %s, the order of those kept not read: %v", id, err)
+		return false
+	}
 	return handler.keep_message(message, id, chat, sender, source, timestamp, next_seq(), false)
 }
 

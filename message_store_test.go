@@ -518,33 +518,68 @@ func TestSeqAdded(t *testing.T) {
 	}
 }
 
-// The old cache file read in again, a newer message of the same second read in by the try before:
-// the older one, read in now, is ordered before it all the same
+// The old cache file read in again, one of two messages of the same second read in by the try
+// before: ordered as in the file all the same, whether the try before gave it its place in the
+// file (the newer one read in then) or, as an earlier revision did, the time it was read in (the
+// older one); and looked up after a message kept since, not found in the cache before it
 func TestImportOrder(t *testing.T) {
-	handler, store := test_store(t)
-	saved := stored_lookup_limit
-	defer func() { stored_lookup_limit = saved }()
-	stored_lookup_limit = func(*Handler) int { return 10 }
-	chat, _ := types.ParseJID("120363000000000000@g.us")
-	same := time.Now().Add(-time.Hour).Truncate(time.Second)
-	handler.cachedMessages = []CachedMessage{
-		{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
-		{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+	for name, earlier := range map[string]struct {
+		index int
+		seq   int64
+	}{"FILE": {1, 2}, "TIME": {0, time.Now().UnixNano()}} {
+		t.Run(name, func(t *testing.T) {
+			handler, store := test_store(t)
+			saved := stored_lookup_limit
+			defer func() { stored_lookup_limit = saved }()
+			stored_lookup_limit = func(*Handler) int { return 10 }
+			chat, _ := types.ParseJID("120363000000000000@g.us")
+			same := time.Now().Add(-time.Hour).Truncate(time.Second)
+			handler.cachedMessages = []CachedMessage{
+				{ID: "OLDER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("старша груша")}},
+				{ID: "NEWER", Chat: chat, Sender: chat, Timestamp: same, Message: waE2E.Message{Conversation: proto.String("молодша груша")}},
+			}
+			// read in by the try before, the other one failed
+			first := &handler.cachedMessages[earlier.index]
+			handler.keep_message(&first.Message, first.ID, chat, chat, types.MessageSource{Chat: chat}, same, earlier.seq, true)
+			file := filepath.Join(t.TempDir(), "cache.json")
+			handler.SaveCachedMessages(file)
+			handler.cachedMessages = nil
+			// heard after it, a restart since
+			handler.store_message(&waE2E.Message{Conversation: proto.String("нова груша")}, "SINCE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+			handler.open_message_store(store.db, file)
+			found := func(needle string) string {
+				if m := handler.lookup_cached_message_by_substring(chat, needle); m != nil {
+					return m.ID
+				}
+				return "(none)"
+			}
+			if got := found("груша"); got != "SINCE" {
+				t.Errorf("found %s, not SINCE", got)
+			}
+			if got := found("ша груша"); got != "NEWER" {
+				t.Errorf("found %s, not NEWER", got)
+			}
+			handler.cachedMessages = nil
+			if got := found("ша груша"); got != "NEWER" {
+				t.Errorf("the cache emptied: found %s, not NEWER", got)
+			}
+		})
 	}
-	// read in by the try before, the older one failed
-	newer := &handler.cachedMessages[1]
-	handler.keep_message(&newer.Message, newer.ID, chat, chat, types.MessageSource{Chat: chat}, same, 2, true)
-	file := filepath.Join(t.TempDir(), "cache.json")
-	handler.SaveCachedMessages(file)
-	handler.cachedMessages = nil
-	handler.open_message_store(store.db, file)
-	handler.cachedMessages = nil
-	if m := handler.lookup_cached_message_by_substring(chat, "груша"); m == nil || m.ID != "NEWER" {
-		got := "(none)"
-		if m != nil {
-			got = m.ID
-		}
-		t.Errorf("found %s, not NEWER", got)
+}
+
+// The order not read as the store was opened (the database failing then): read before a message
+// is kept, not ordered before those kept already
+func TestSeqFloorLate(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	ahead := time.Now().Add(time.Hour).UnixNano()
+	handler.keep_message(&waE2E.Message{Conversation: proto.String("з майбутнього")}, "AHEAD", chat, chat, types.MessageSource{Chat: chat}, time.Now(), ahead, false)
+	last_seq.Store(0) // a new process
+	store.known = false
+	handler.store_message(&waE2E.Message{Conversation: proto.String("тепер")}, "NOW", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	var seq int64
+	if err := store.db.QueryRow(`SELECT seq FROM gowhatsapp_messages WHERE message_id = 'NOW'`).Scan(&seq); err != nil || seq <= ahead {
+		t.Errorf("NOW: seq %d, not after %d (%v)", seq, ahead, err)
 	}
 }
 
