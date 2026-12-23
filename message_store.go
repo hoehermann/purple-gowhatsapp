@@ -631,6 +631,39 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 }
 
 /*
+ * The newest of a chat's messages kept, as many as the cache holds, which one is looked for by a
+ * word in: found newest first. As the cache read back from its file at login was before, which
+ * the store took the place of (see open_message_store); NULL if none of them is.
+ */
+func (handler *Handler) stored_in_chat(chat types.JID, found func(*CachedMessage) bool) *CachedMessage {
+	store := handler.message_db()
+	limit := stored_lookup_limit(handler)
+	if store == nil || limit <= 0 {
+		return nil
+	}
+	rows, err := store.db.Query(`SELECT message_id FROM gowhatsapp_messages WHERE account = $1 AND chat = $2 AND deleted = 0 ORDER BY sent DESC LIMIT $3`,
+		store.owner, chat.ToNonAD().String(), limit)
+	if err != nil {
+		handler.log.Errorf("Failed to look up the messages kept of %s: %v", chat, err)
+		return nil
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if cached := handler.stored_message(id); cached != nil && found(cached) {
+			return cached
+		}
+	}
+	return nil
+}
+
+/*
  * Done on another device (the phone): a message deleted for us, a chat cleared or deleted. Taken
  * out of the conversation, or the conversation emptied or closed, with a notice in its log; the
  * store forgets them. Actions replayed by a full sync, as when linking, are of the past: let be.

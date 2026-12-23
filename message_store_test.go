@@ -422,3 +422,61 @@ func TestImportRetryKeepsNewer(t *testing.T) {
 		t.Errorf("LOGGED: read in, text %q", got)
 	}
 }
+
+// A message heard before the cache was emptied (by a restart) is found by a word in it all the
+// same, as the cache read back at login let it be: among as many of the chat's newest as it holds
+func TestWordLookupStored(t *testing.T) {
+	handler, _ := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	limit := 3
+	stored_lookup_limit = func(*Handler) int { return limit }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	other, _ := types.ParseJID("120363000000000001@g.us")
+	at := time.Now().Add(-time.Hour)
+	next := func() time.Time { at = at.Add(time.Minute); return at }
+	store := func(id string, message *waE2E.Message, in types.JID) {
+		handler.store_message(message, id, in, in, types.MessageSource{Chat: in}, next())
+	}
+	store("APPLE", &waE2E.Message{Conversation: proto.String("стигле яблуко")}, chat)
+	path, ends := test_log(t,
+		`<span style="color: #A82F2F"><span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> груша в журналі<!--gowhatsapp-message PEAR-->`,
+	)
+	store("PEAR", &waE2E.Message{Conversation: proto.String("груша в журналі")}, chat)
+	gowhatsapp_store_logged_go(handler, "PEAR", path, ends[0])
+	store("POLL", &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("Що на обід?")}}, chat)
+	store("GONE", &waE2E.Message{Conversation: proto.String("стерта слива")}, chat)
+	handler.store_deletion("GONE", deleted_for_all)
+	store("ELSE", &waE2E.Message{Conversation: proto.String("чуже яблуко")}, other)
+	handler.cachedMessages = nil
+	found := func(m *CachedMessage) string {
+		if m == nil {
+			return "(none)"
+		}
+		return m.ID
+	}
+	for _, c := range []struct{ word, want string }{
+		{"яблуко", "APPLE"}, // the oldest of the three newest, the deleted not counted
+		{"груша", "PEAR"},   // its text dropped once logged: read from the log
+		{"слива", "(none)"}, // deleted
+	} {
+		if got := found(handler.lookup_cached_message_by_substring(chat, c.word)); got != c.want {
+			t.Errorf("%q: found %s, not %s", c.word, got, c.want)
+		}
+	}
+	if got := found(handler.lookup_cached_poll(chat, "обід")); got != "POLL" {
+		t.Errorf("poll: found %s, not POLL", got)
+	}
+	if got := found(handler.lookup_cached_message_by_substring(other, "яблуко")); got != "ELSE" {
+		t.Errorf("other chat: found %s, not ELSE", got)
+	}
+	// beyond as many as the cache holds
+	limit = 2
+	if got := found(handler.lookup_cached_message_by_substring(chat, "яблуко")); got != "(none)" {
+		t.Errorf("beyond the limit: found %s", got)
+	}
+	limit = 0
+	if got := found(handler.lookup_cached_message_by_substring(chat, "груша")); got != "(none)" {
+		t.Errorf("no cache: found %s", got)
+	}
+}
