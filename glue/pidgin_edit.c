@@ -1233,6 +1233,7 @@ typedef struct {
     gboolean stops_short;
     log_place end;          // the first line not shown, where it stops short
     guint idle;
+    gboolean cut;           // Pidgin's trim of its scrollback ended inside a line read back, the rest of it at the top
 } history_state;
 
 typedef struct {
@@ -1434,33 +1435,40 @@ static char *edit_text(const char *html) {
     return plain;
 }
 
-// Whether two texts of edits are the same, words and line breaks, however spaced
-static gboolean same_text(const char *a, const char *b) {
-    for (gboolean first = TRUE;; first = FALSE) {
-        gboolean a_break = FALSE;
-        gboolean b_break = FALSE;
-        while (g_ascii_isspace(*a)) {
-            a_break |= *a++ == '\n';
+/*
+ * An edit's text by its shape: each run of white space as the line breaks in it, as many, or, with
+ * none, as one space between words (none at either end)
+ */
+static char *text_shape(const char *text) {
+    GString *shape = g_string_sized_new(strlen(text));
+    while (*text != '\0') {
+        if (!g_ascii_isspace(*text)) {
+            g_string_append_c(shape, *text++);
+            continue;
         }
-        while (g_ascii_isspace(*b)) {
-            b_break |= *b++ == '\n';
+        guint breaks = 0;
+        while (g_ascii_isspace(*text)) {
+            breaks += *text++ == '\n';
         }
-        if (*a == '\0' || *b == '\0') {
-            return *a == *b;
-        }
-        // between words: a line break in both, or in neither
-        if (!first && a_break != b_break) {
-            return FALSE;
-        }
-        // a word in each, the same, ending in both
-        while (*a != '\0' && !g_ascii_isspace(*a) && *a == *b) {
-            a++;
-            b++;
-        }
-        if (!(*a == '\0' || g_ascii_isspace(*a)) || !(*b == '\0' || g_ascii_isspace(*b))) {
-            return FALSE;
+        if (breaks > 0) {
+            for (guint i = 0; i < breaks; i++) {
+                g_string_append_c(shape, '\n');
+            }
+        } else if (shape->len > 0 && *text != '\0') {
+            g_string_append_c(shape, ' ');
         }
     }
+    return g_string_free(shape, FALSE);
+}
+
+// Whether two texts of edits are the same, words and line breaks (where and how many), however spaced
+static gboolean same_text(const char *a, const char *b) {
+    char *a_shape = text_shape(a);
+    char *b_shape = text_shape(b);
+    gboolean same = strcmp(a_shape, b_shape) == 0;
+    g_free(a_shape);
+    g_free(b_shape);
+    return same;
 }
 
 /*
@@ -1765,7 +1773,10 @@ static gboolean top_offset(history_state *state, gint *top) {
  * read back, is taken out, to be read back whole with those before it; one it did not cut into
  * shows the same again. Up to where the next line starts, with the line break before that.
  */
-static void take_out_cut(GtkIMHtml *imhtml, history_state *state) {
+static void take_out_cut(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state) {
+    // known cut so as Pidgin trimmed (see trimming), as when the line at the top was the only one it cut
+    gboolean trimmed = state->cut;
+    state->cut = FALSE;
     gint top;
     if (!top_offset(state, &top)) {
         return;
@@ -1781,7 +1792,6 @@ static void take_out_cut(GtkIMHtml *imhtml, history_state *state) {
         return;
     }
     line_mark *shown = latest_at(state, top, NULL);
-    gboolean trimmed = FALSE;
     gint next = G_MAXINT;
     for (guint i = 0; i < state->lines->len; i++) {
         line_mark *line = g_ptr_array_index(state->lines, i);
@@ -1795,6 +1805,30 @@ static void take_out_cut(GtkIMHtml *imhtml, history_state *state) {
         }
     }
     if (shown == NULL || shown->taken_out || !trimmed) {
+        return;
+    }
+    /*
+     * read back first, from the line after it in the logs: the rest of it is kept, should the log
+     * fail to give it (the line after: the earliest marked after it, else what came as it did, or
+     * where it stops short)
+     */
+    const log_place *after = NULL;
+    for (guint i = 0; i < state->lines->len; i++) {
+        line_mark *line = g_ptr_array_index(state->lines, i);
+        if (compare_places(&line->place, &shown->place) > 0 && (after == NULL || compare_places(&line->place, after) < 0)) {
+            after = &line->place;
+        }
+    }
+    if (after == NULL) {
+        after = state->live_mark != NULL ? &state->live : state->stops_short ? &state->end : NULL;
+    }
+    GPtrArray *again = after != NULL ? take_older(conv, after, 1) : NULL;
+    gboolean readable = again != NULL && again->len == 1 && compare_places(&((const taken_line *)g_ptr_array_index(again, 0))->place, &shown->place) == 0;
+    if (again != NULL) {
+        g_ptr_array_free(again, TRUE);
+    }
+    if (!readable) {
+        purple_debug_warning(GOWHATSAPP_NAME, "The line cut at the top of the conversation with %s is not read back: left as it is.\n", purple_conversation_get_name(conv));
         return;
     }
     GtkTextIter from, to;
@@ -2011,7 +2045,7 @@ static gboolean load_earlier(gpointer data) {
     if (!gowhatsapp_go_store_ready(purple_conversation_get_account(conv))) {
         return FALSE;
     }
-    take_out_cut(imhtml, state);
+    take_out_cut(conv, imhtml, state);
     line_mark *first = first_line(state);
     const log_place *from = first != NULL ? &first->place : state->live_mark != NULL ? &state->live : &state->end;
     GPtrArray *lines = take_older(conv, from, HISTORY_LINES);
@@ -2250,6 +2284,49 @@ static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversat
 }
 
 // Whether the logs end with the marked notice of a chat cleared, after which they are taken
+// while Pidgin writes into a conversation of ours: what it takes off the top then is its scrollback trimmed
+static gboolean pidgin_writes = FALSE;
+
+// Pidgin about to write into a conversation, none having stopped it (connected to be the last asked)
+static gboolean pidgin_writing(PurpleAccount *account, const char *who, char **message, PurpleConversation *conv, PurpleMessageFlags flags) {
+    pidgin_writes = is_ours(conv);
+    return FALSE;
+}
+
+// Pidgin done writing (connected to be the first told, before the marks are set)
+static void pidgin_wrote(PurpleAccount *account, const char *who, char *message, PurpleConversation *conv, PurpleMessageFlags flags) {
+    pidgin_writes = FALSE;
+}
+
+/*
+ * Pidgin trimming its scrollback as it writes, by lines of the buffer, from the top: whether it
+ * ends inside a line read back (no line's mark where it ends), the rest of which is then shown at
+ * the top (see take_out_cut). The data is the conversation's GtkIMHtml.
+ */
+static void trimming(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end, gpointer data) {
+    history_state *state = g_object_get_data(G_OBJECT(data), HISTORY_KEY);
+    if (state == NULL || !pidgin_writes || p_gtk_text_iter_get_offset(start) != 0) {
+        return;
+    }
+    gboolean at_line = FALSE;
+    GSList *marks = p_gtk_text_iter_get_marks(end);
+    for (GSList *m = marks; m != NULL; m = m->next) {
+        at_line |= line_mark_of(m->data) != NULL || m->data == state->live_mark;
+    }
+    g_slist_free(marks);
+    state->cut = !at_line;
+}
+
+#define TRIMS_KEY "gowhatsapp-trims"
+
+// Pidgin's trims of the conversation watched, once: no more once the GtkIMHtml is gone
+static void watch_trims(GtkIMHtml *imhtml) {
+    if (g_object_get_data(G_OBJECT(imhtml), TRIMS_KEY) == NULL) {
+        g_signal_connect_object(imhtml->text_buffer, "delete-range", G_CALLBACK(trimming), imhtml, 0);
+        g_object_set_data(G_OBJECT(imhtml), TRIMS_KEY, GINT_TO_POINTER(TRUE));
+    }
+}
+
 static gboolean cleared_logged(PurpleConversation *conv) {
     if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
         return FALSE;
@@ -2295,6 +2372,7 @@ void gowhatsapp_pidgin_history_cleared(PurpleConversation *conv) {
     }
     // the earlier state goes with it
     g_object_set_data_full(G_OBJECT(imhtml), HISTORY_KEY, state, history_state_free);
+    watch_trims(imhtml);
 }
 
 static void fill_history(PurpleConversation *conv) {
@@ -2307,6 +2385,7 @@ static void fill_history(PurpleConversation *conv) {
     state->lines = g_ptr_array_new_with_free_func(line_mark_free);
     fill_newest(imhtml, state, conv);
     g_object_set_data_full(G_OBJECT(imhtml), HISTORY_KEY, state, history_state_free);
+    watch_trims(imhtml);
     /*
      * Opened at its newest: GtkIMHtml scrolls to what comes only from the bottom, which a window
      * still being laid out is not at, so that it showed the top of the lines written. Scrolled
@@ -2337,6 +2416,11 @@ static gboolean connect_signals(gpointer plugin) {
     purple_signal_connect(handle, "displayed-im-msg", plugin, PURPLE_CALLBACK(displayed_message), NULL);
     purple_signal_connect(handle, "displayed-chat-msg", plugin, PURPLE_CALLBACK(displayed_message), NULL);
     purple_signal_connect(purple_conversations_get_handle(), "conversation-created", plugin, PURPLE_CALLBACK(conversation_created), NULL);
+    // around Pidgin's writing, its trims within (see trimming)
+    purple_signal_connect_priority(handle, "displaying-im-msg", plugin, PURPLE_CALLBACK(pidgin_writing), NULL, PURPLE_SIGNAL_PRIORITY_HIGHEST);
+    purple_signal_connect_priority(handle, "displaying-chat-msg", plugin, PURPLE_CALLBACK(pidgin_writing), NULL, PURPLE_SIGNAL_PRIORITY_HIGHEST);
+    purple_signal_connect_priority(handle, "displayed-im-msg", plugin, PURPLE_CALLBACK(pidgin_wrote), NULL, PURPLE_SIGNAL_PRIORITY_LOWEST);
+    purple_signal_connect_priority(handle, "displayed-chat-msg", plugin, PURPLE_CALLBACK(pidgin_wrote), NULL, PURPLE_SIGNAL_PRIORITY_LOWEST);
     popup_signal = g_signal_lookup("populate-popup", p_gtk_text_view_get_type());
     popup_hook = popup_signal ? g_signal_add_emission_hook(popup_signal, 0, populating_popup, NULL, NULL) : 0;
     return FALSE;

@@ -206,7 +206,7 @@ func (handler *Handler) keep_message(message *waE2E.Message, id types.MessageID,
 	}
 	_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, sender, source, sent, parts) VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (account, message_id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender, source = excluded.source, sent = excluded.sent, parts = excluded.parts
-		WHERE $8 = 0 OR (gowhatsapp_messages.chat = '' AND gowhatsapp_messages.deleted = 0)`,
+		WHERE gowhatsapp_messages.deleted = 0 AND ($8 = 0 OR gowhatsapp_messages.chat = '')`,
 		store.owner, id, chat.String(), sender.String(), string(source_json), timestamp.Unix(), base64.StdEncoding.EncodeToString(data), only_new)
 	if err != nil {
 		handler.log.Errorf("Failed to keep message %s: %v", id, err)

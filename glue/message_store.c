@@ -1,6 +1,7 @@
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
 #include "pidgin_edit.h"
+#include <glib/gstdio.h>
 
 /*
  * Where a message's line is in Pidgin's log, for the store of messages (message_store.go), which
@@ -51,16 +52,51 @@ void gowhatsapp_store_logged_conv(PurpleConversation *conv, const char *id, gboo
 }
 
 // Where the conversation's HTML log file ends now: -1 with none open (not so logged, or it failed)
-static long log_end(PurpleConversation *conv) {
+static PurpleLogCommonLoggerData *html_log(PurpleConversation *conv) {
     GList *logs = conv->logs;
     PurpleLog *log = logs != NULL ? g_list_last(logs)->data : NULL;
     gboolean html = log != NULL && log->logger != NULL && purple_strequal(log->logger->id, "html");
     PurpleLogCommonLoggerData *data = html ? log->logger_data : NULL;
-    if (data == NULL || data->file == NULL) {
+    return data != NULL && data->file != NULL ? data : NULL;
+}
+
+// Where the conversation's log ends now: -1 if there is none open yet
+static long log_end(PurpleConversation *conv) {
+    PurpleLogCommonLoggerData *data = html_log(conv);
+    if (data == NULL) {
         return -1;
     }
     fflush(data->file);
     return ftell(data->file);
+}
+
+/*
+ * Whether what the log was given since it ended there has the marker whole, as the conversation
+ * filled anew needs it (see gowhatsapp_pidgin_history_cleared): a write failing part way grows
+ * the log all the same. Read back from the file.
+ */
+static gboolean logged_marker(PurpleConversation *conv, long before) {
+    PurpleLogCommonLoggerData *data = html_log(conv);
+    if (data == NULL || data->path == NULL || fflush(data->file) != 0 || ferror(data->file)) {
+        return FALSE;
+    }
+    long start = MAX(before, 0);
+    long end = ftell(data->file);
+    if (end <= start) {
+        return FALSE;
+    }
+    FILE *file = g_fopen(data->path, "rb");
+    if (file == NULL) {
+        return FALSE;
+    }
+    gsize size = end - start;
+    char *written = g_malloc(size + 1);
+    gsize got = fseek(file, start, SEEK_SET) == 0 ? fread(written, 1, size, file) : 0;
+    written[got] = '\0';
+    fclose(file);
+    gboolean found = g_strstr_len(written, got, GOWHATSAPP_CLEARED_MARKER) != NULL;
+    g_free(written);
+    return found;
 }
 
 /*
@@ -89,15 +125,18 @@ void gowhatsapp_chat_action(gowhatsapp_message_t *gwamsg) {
     gboolean deleted = gwamsg->subtype == gowhatsapp_chat_action_delete;
     const char *notice = deleted ? "The chat was deleted on another device." : "The chat was cleared on another device.";
     char *marked = purple_strequal(purple_core_get_ui(), "gtk-gaim") ? g_strconcat(notice, GOWHATSAPP_CLEARED_MARKER, NULL) : g_strdup(notice);
-    if (conv != NULL) {
+    // a group left, its window still open, is written to by libpurple neither there nor in its log
+    PurpleConnection *gc = purple_account_get_connection(account);
+    gboolean left = conv != NULL && purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT && gc != NULL && g_slist_find(gc->buddy_chats, conv) == NULL;
+    if (conv != NULL && !left) {
         purple_conversation_clear_message_history(conv);
         // logged as HTML, marked: the conversation is filled anew from the logs, after it only;
         // another format leaves no boundary there, so it is done as for an unlogged one
         if (purple_conversation_is_logging(conv) && purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html")) {
             long before = log_end(conv);
             purple_conversation_write(conv, NULL, marked, PURPLE_MESSAGE_SYSTEM, time(NULL));
-            // libpurple tells no failure to log: known by the log growing
-            gboolean logged = log_end(conv) > MAX(before, 0);
+            // libpurple tells no failure to log: known by the marker read back from it
+            gboolean logged = logged_marker(conv, before);
             // filled anew only from after the notice, if logged (see gowhatsapp_pidgin_history_cleared)
             gowhatsapp_pidgin_history_cleared(conv);
             if (!logged) {
@@ -114,6 +153,11 @@ void gowhatsapp_chat_action(gowhatsapp_message_t *gwamsg) {
         PurpleLog *log = purple_log_new(gwamsg->isGroup ? PURPLE_LOG_CHAT : PURPLE_LOG_IM, gwamsg->remoteJid, account, NULL, time(NULL), NULL);
         purple_log_write(log, PURPLE_MESSAGE_SYSTEM, "", time(NULL), marked);
         purple_log_free(log);
+        if (left) {
+            // the window emptied, and filled anew from that log, which has the notice then
+            purple_conversation_clear_message_history(conv);
+            gowhatsapp_pidgin_history_cleared(conv);
+        }
     }
     g_free(marked);
 }

@@ -329,6 +329,32 @@ func TestEditKept(t *testing.T) {
 	}
 }
 
+// A message deleted, written again as it comes again: kept deleted, its text not back
+func TestDeletedStaysDeleted(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	for _, how := range []struct {
+		id     string
+		delete func(types.MessageID)
+	}{{"FOR_ALL", handler.store_deleted}, {"FOR_ME", func(id types.MessageID) { handler.store_deletion(id, deleted_for_me_only) }}} {
+		handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, how.id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+		how.delete(how.id)
+		handler.store_message(&waE2E.Message{Conversation: proto.String("було")}, how.id, chat, chat, types.MessageSource{Chat: chat}, time.Now())
+		if got := stored_text(t, store, how.id); got != "" {
+			t.Errorf("%s: deleted, written again, text %q back", how.id, got)
+		}
+		if handler.stored_message(how.id) != nil {
+			t.Errorf("%s: deleted, written again, read back", how.id)
+		}
+	}
+	// deleted before it came at all
+	handler.store_deleted("EARLY")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("пізно")}, "EARLY", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	if got := stored_text(t, store, "EARLY"); got != "" {
+		t.Errorf("EARLY: deleted before it came, text %q kept", got)
+	}
+}
+
 // edited_text, the text alone
 func (handler *Handler) edited_text_only(id string) string {
 	text, _ := handler.edited_text(id)
