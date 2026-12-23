@@ -2271,6 +2271,9 @@ static void history_state_free(gpointer data) {
 
 // The newest lines of the logs written at the end, what comes shown after them
 static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversation *conv) {
+    // filled anew (see history_hides): a cut and a place to read on from were of the lines gone
+    state->cut = FALSE;
+    state->reread = FALSE;
     log_place after = {NULL, 0};
     GPtrArray *paths = list_logs(conv);
     if (paths->len > 0) {
