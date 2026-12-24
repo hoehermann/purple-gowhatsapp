@@ -47,10 +47,8 @@ func (handler *Handler) send_deletion(recipient types.JID, isGroup bool, referen
 	if reference == "" {
 		return fail("usage is ?delete ID")
 	}
-	cached_message := handler.lookup_cached_message_by_id(reference)
-	if cached_message == nil || !cached_message.Source.IsFromMe || cached_message.Chat.ToNonAD() != recipient.ToNonAD() {
-		cached_message = handler.lookup_own_message_by_substring(recipient, reference)
-	}
+	// an ID, as Pidgin's menu gives, stands for no other message having it in its text
+	cached_message := handler.lookup_own_message(recipient, reference)
 	if cached_message == nil {
 		return fail("no message of ours found in the cache.")
 	}
