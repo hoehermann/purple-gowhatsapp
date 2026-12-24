@@ -272,4 +272,5 @@ func (handler *Handler) close(account *PurpleAccount, purple_user_dir string, us
 	}
 	handler.client.Disconnect()
 	delete(handlers, account)
+	handler.close_message_store()
 }

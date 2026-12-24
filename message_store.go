@@ -92,6 +92,13 @@ func (handler *Handler) message_db() *message_db {
 	return message_dbs.stores[handler.account]
 }
 
+// the account's store no longer used: logged out, or its database not to be used
+func (handler *Handler) close_message_store() {
+	message_dbs.Lock()
+	defer message_dbs.Unlock()
+	delete(message_dbs.stores, handler.account)
+}
+
 /*
  * Opens the store as the account logs in, making its table where there is none yet. The cache an
  * earlier version wrote to a file whole, as the account went offline, is read in once, and renamed.
@@ -101,9 +108,7 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		if _, err := db.Exec(schema); err != nil {
 			handler.log.Errorf("Failed to make the table of messages: %v", err)
 			// nor is a database bound before, as one the account used to log in with, used any more
-			message_dbs.Lock()
-			delete(message_dbs.stores, handler.account)
-			message_dbs.Unlock()
+			handler.close_message_store()
 			return
 		}
 	}
@@ -112,9 +117,7 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		rows.Close()
 	} else if _, err := db.Exec(`ALTER TABLE gowhatsapp_messages ADD COLUMN seq BIGINT NOT NULL DEFAULT 0`); err != nil {
 		handler.log.Errorf("Failed to add the order of messages to their table: %v", err)
-		message_dbs.Lock()
-		delete(message_dbs.stores, handler.account)
-		message_dbs.Unlock()
+		handler.close_message_store()
 		return
 	}
 	store := &message_db{db: db, owner: handler.username, old_file: old_file}
@@ -155,14 +158,14 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
 			stored, deleted, err := handler.stored_since(cached.ID)
 			if err == nil && !stored && !deleted {
-				handler.take_logged_edit(cached)
+				err = handler.take_logged_edit(cached)
 			}
 			switch {
 			case err != nil:
 				// not known whether deleted, or edited: tried again with the file, the store asked again
 				// till then as it is looked up (see settled), by a word in its order among those kept,
 				// as one not read in (see find_in_chat)
-				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
+				handler.log.Errorf("Failed to look up message %s, or its edit: %v", cached.ID, err)
 				failed++
 				cached.seq, cached.pending, cached.unsure = seq, by_word, true
 				continue
@@ -280,19 +283,37 @@ func (handler *Handler) stored_since(id types.MessageID) (bool, bool, error) {
 	return chat != "" && how == not_deleted, how != not_deleted, nil
 }
 
-// one of the old cache file's, known to the store by its log only: if by the notice of an edit
-// since, with the text of that, the file's being older
-func (handler *Handler) take_logged_edit(cached *CachedMessage) {
-	if text, known := handler.edited_text(cached.ID); known {
+/*
+ * One of the old cache file's, known to the store by its log only: if by the notice of an edit
+ * since, with the text of that, the file's being older; an error if that cannot be read now. A
+ * notice gone from the log for good leaves the file's text, there being no other.
+ */
+func (handler *Handler) take_logged_edit(cached *CachedMessage) error {
+	store := handler.message_db()
+	if store == nil {
+		return nil
+	}
+	var path string
+	var end int64
+	err := store.db.QueryRow(`SELECT log_path, log_end FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0 AND log_edit != 0`,
+		store.owner, cached.ID).Scan(&path, &end)
+	if err == sql.ErrNoRows {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	text, found, err := read_log_line(path, end, true, cached.ID)
+	if found {
 		with_text(&cached.Message, text)
 	}
+	return err
 }
 
 /*
  * A message of the cache, to be acted on. One of the old cache file which the store could not be
  * asked about as the file was read may have been deleted or edited since the file was written: the
- * store is asked again. None while that is still not known, or if deleted; the store's copy, if to
- * be read, else the file's.
+ * store is asked again. None while that is still not known, or an edit's text not to be read, or
+ * if deleted; the store's copy, if to be read, else the file's.
  */
 func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	if !cached.unsure {
@@ -306,8 +327,10 @@ func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 		return nil
 	}
 	if !stored {
+		if handler.take_logged_edit(cached) != nil {
+			return nil
+		}
 		// known now: what comes after is made in the cache too
-		handler.take_logged_edit(cached)
 		cached.unsure = false
 	} else if fresh, err := handler.stored_copy(cached.ID); err == nil {
 		return fresh
@@ -818,9 +841,17 @@ func logged_text(path string, end int64, edit bool, id string) string {
 
 // the same, and whether the log has the line at all
 func read_logged(path string, end int64, edit bool, id string) (string, bool) {
+	text, found, _ := read_log_line(path, end, edit, id)
+	return text, found
+}
+
+// the same, and an error if the log is there, but cannot be read
+func read_log_line(path string, end int64, edit bool, id string) (string, bool, error) {
 	file, err := os.Open(path)
-	if err != nil {
-		return "", false
+	if os.IsNotExist(err) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, err
 	}
 	defer file.Close()
 	const most = 256 * 1024 // no line is longer
@@ -830,7 +861,7 @@ func read_logged(path string, end int64, edit bool, id string) (string, bool) {
 	}
 	buffer := make([]byte, end-start)
 	if _, err := file.ReadAt(buffer, start); err != nil && err != io.EOF {
-		return "", false
+		return "", false, err
 	}
 	content := strings.TrimRight(string(buffer), "\r\n")
 	line := content[strings.LastIndex(content, "\n")+1:]
@@ -839,13 +870,13 @@ func read_logged(path string, end int64, edit bool, id string) (string, bool) {
 		from := strings.Index(line, text_marker)
 		to := strings.Index(line, edit_marker_start+id+"-->")
 		if from < 0 || to < from {
-			return "", false
+			return "", false, nil
 		}
 		html = line[from+len(text_marker) : to]
 	} else {
 		to := strings.Index(line, log_marker_start+id+"-->")
 		if to < 0 {
-			return "", false
+			return "", false, nil
 		}
 		html = line[:to]
 		// a medium's caption follows its link
@@ -856,7 +887,7 @@ func read_logged(path string, end int64, edit bool, id string) (string, bool) {
 		}
 	}
 	text, _, _ := decompose_html(html)
-	return text, true
+	return text, true, nil
 }
 
 /*

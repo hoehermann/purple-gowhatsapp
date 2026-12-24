@@ -1092,3 +1092,83 @@ func TestImportLoggedEdit(t *testing.T) {
 		}
 	}
 }
+
+// The same, the log not to be read for now: not read in, nor found, till it can be; then with the
+// edit's text, both as looked up and as read in by the next try. A log gone for good leaves the
+// file's text
+func TestImportLoggedEditUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permissions not checked for root")
+	}
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	for _, limit := range []int{10, 0} {
+		for _, gone := range []bool{false, true} {
+			t.Run(fmt.Sprint(limit, " ", gone), func(t *testing.T) {
+				path, ends := test_log(t,
+					`<span style="font-size: smaller">(10:01:00)</span><b> A Z edited the message from 10:00:00: <!--gowhatsapp-text-->нова слива<!--gowhatsapp-edit EDITED--></b>`,
+				)
+				handler, store := test_store(t)
+				saved := stored_lookup_limit
+				defer func() { stored_lookup_limit = saved }()
+				stored_lookup_limit = func(*Handler) int { return limit }
+				handler.cachedMessages = []CachedMessage{{ID: "EDITED", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("стара слива")}}}
+				file := filepath.Join(t.TempDir(), "cache.json")
+				handler.SaveCachedMessages(file)
+				handler.cachedMessages = nil
+				gowhatsapp_store_logged_edit_go(handler, "EDITED", path, ends[0], 1)
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				// by its ID, and by a word: the same
+				text := func() string {
+					by_id, by_word := "(none)", "(none)"
+					if m := handler.lookup_cached_message_by_substring(chat, "слива"); m != nil {
+						by_word = message_text(&m.Message)
+					}
+					if m := handler.lookup_cached_message_by_id("EDITED"); m != nil {
+						by_id = message_text(&m.Message)
+					}
+					if by_id != by_word {
+						t.Errorf("by its ID %q, by a word %q", by_id, by_word)
+					}
+					return by_id
+				}
+				handler.open_message_store(store.db, file)
+				if _, err := os.Stat(file); err != nil {
+					t.Errorf("the file not kept for another try: %v", err)
+				}
+				if got := text(); got != "(none)" {
+					t.Errorf("found with the log not to be read: %q", got)
+				}
+				want := "нова слива"
+				if gone {
+					want = "стара слива"
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Chmod(path, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if got := text(); got != want {
+					t.Errorf("then: %q, not %q", got, want)
+				}
+				handler.open_message_store(store.db, file)
+				if _, err := os.Stat(file + ".imported"); err != nil {
+					t.Errorf("the file not read in: %v", err)
+				}
+				if got := text(); got != want {
+					t.Errorf("read in: %q, not %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The store of an account logged out not kept
+func TestStoreClosed(t *testing.T) {
+	handler, _ := test_store(t)
+	handler.close_message_store()
+	if handler.message_db() != nil {
+		t.Errorf("the store kept")
+	}
+}
