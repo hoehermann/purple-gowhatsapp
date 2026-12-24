@@ -153,16 +153,20 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				continue
 			}
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
-			stored, err := handler.stored_since(cached.ID)
+			stored, deleted, err := handler.stored_since(cached.ID)
+			if err == nil && !stored && !deleted {
+				handler.take_logged_edit(cached)
+			}
 			switch {
 			case err != nil:
-				// not known: tried again with the file, its copy found in the cache till then, by a word
-				// in its order among those kept, as one not read in (see find_in_chat)
+				// not known whether deleted, or edited: tried again with the file, the store asked again
+				// till then as it is looked up (see settled), by a word in its order among those kept,
+				// as one not read in (see find_in_chat)
 				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
 				failed++
-				cached.seq, cached.pending = seq, by_word
+				cached.seq, cached.pending, cached.unsure = seq, by_word, true
 				continue
-			case stored:
+			case stored, deleted:
 				// its place in the order the file's too, which an earlier revision's try made the time it was read in
 				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
 					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
@@ -170,11 +174,10 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				}
 				fresh, err := handler.stored_copy(cached.ID)
 				if err != nil {
-					// not to be read back: the file's copy kept, in the cache as one not read in and in
-					// the file, for another try
+					// not to be read back: the same
 					handler.log.Errorf("Failed to read message %s back from the database: %v", cached.ID, err)
 					failed++
-					cached.seq, cached.pending = seq, by_word
+					cached.seq, cached.pending, cached.unsure = seq, by_word, true
 					continue
 				}
 				// not looked up by a word among those kept: the store's copy (edited since, say) in the
@@ -260,19 +263,56 @@ func next_seq() int64 {
 	}
 }
 
-// whether the store has a message whole, or as deleted; an error if that is not known
-func (handler *Handler) stored_since(id types.MessageID) (bool, error) {
+// whether the store has a message whole, and whether as deleted; an error if that is not known
+func (handler *Handler) stored_since(id types.MessageID) (bool, bool, error) {
 	store := handler.message_db()
 	if store == nil {
-		return false, nil
+		return false, false, nil
 	}
 	var chat string
-	var deleted int
-	err := store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &deleted)
+	var how int
+	err := store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &how)
 	if err == sql.ErrNoRows {
-		return false, nil
+		return false, false, nil
+	} else if err != nil {
+		return false, false, err
 	}
-	return err == nil && (chat != "" || deleted != 0), err
+	return chat != "" && how == not_deleted, how != not_deleted, nil
+}
+
+// one of the old cache file's, known to the store by its log only: if by the notice of an edit
+// since, with the text of that, the file's being older
+func (handler *Handler) take_logged_edit(cached *CachedMessage) {
+	if text, known := handler.edited_text(cached.ID); known {
+		with_text(&cached.Message, text)
+	}
+}
+
+/*
+ * A message of the cache, to be acted on. One of the old cache file which the store could not be
+ * asked about as the file was read may have been deleted or edited since the file was written: the
+ * store is asked again. None while that is still not known, or if deleted; the store's copy, if to
+ * be read, else the file's.
+ */
+func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
+	if !cached.unsure {
+		return cached
+	}
+	if handler.message_db() == nil {
+		return nil
+	}
+	stored, deleted, err := handler.stored_since(cached.ID)
+	if err != nil || deleted {
+		return nil
+	}
+	if !stored {
+		// known now: what comes after is made in the cache too
+		handler.take_logged_edit(cached)
+		cached.unsure = false
+	} else if fresh, err := handler.stored_copy(cached.ID); err == nil {
+		return fresh
+	}
+	return cached
 }
 
 // the message without its text, which Pidgin's log has
@@ -546,10 +586,10 @@ func (handler *Handler) store_cleared(chats ...types.JID) {
 	// kept unless known to be gone: one not to be looked at now may be read in later
 	_, err := os.Stat(store.old_file)
 	filed := store.old_file != "" && !os.IsNotExist(err)
-	for _, chat := range chats {
-		if err := store.forget_chat(chat.ToNonAD().String(), filed); err != nil {
-			handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
-		}
+	if err := store.forget_chats(chats, filed); err != nil {
+		// the old cache file left as it is too, its messages read in yet or not
+		handler.log.Errorf("Failed to forget the messages of %v: %v", chats, err)
+		return
 	}
 	// nor read in again from the old cache file, kept for another try: noted as cleared, which
 	// the file's rewriting failing notwithstanding keeps them out, and taken out of it
@@ -560,19 +600,22 @@ func (handler *Handler) store_cleared(chats ...types.JID) {
 	}
 }
 
-// a chat's messages forgotten; with the old cache file kept, the chat noted as cleared, at once
-func (store *message_db) forget_chat(chat string, filed bool) error {
+// the messages of a chat's addresses forgotten; with the old cache file kept, each noted as cleared: all at once
+func (store *message_db) forget_chats(chats []types.JID, filed bool) error {
 	tx, err := store.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat); err != nil {
-		return err
-	}
-	if filed {
-		if _, err := tx.Exec(`INSERT INTO gowhatsapp_cleared (account, chat) VALUES ($1, $2) ON CONFLICT (account, chat) DO NOTHING`, store.owner, chat); err != nil {
+	for _, jid := range chats {
+		chat := jid.ToNonAD().String()
+		if _, err := tx.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat); err != nil {
 			return err
+		}
+		if filed {
+			if _, err := tx.Exec(`INSERT INTO gowhatsapp_cleared (account, chat) VALUES ($1, $2) ON CONFLICT (account, chat) DO NOTHING`, store.owner, chat); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

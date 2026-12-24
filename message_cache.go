@@ -24,6 +24,7 @@ type CachedMessage struct {
 	Message   waE2E.Message
 	seq       int64 // its place in the order the messages came in (see message_store.go)
 	pending   bool  // one of the old cache file not read into the store yet: looked up by a word as one kept
+	unsure    bool  // one of the old cache file, not known whether deleted or edited since (see settled)
 }
 
 /*
@@ -74,7 +75,7 @@ func (handler *Handler) add_to_cache(message *waE2E.Message, id types.MessageID,
 func (handler *Handler) lookup_cached_message_by_id(id string) *CachedMessage {
 	for i := range handler.cachedMessages {
 		if handler.cachedMessages[i].ID == id {
-			return &handler.cachedMessages[i]
+			return handler.settled(&handler.cachedMessages[i])
 		}
 	}
 	// one heard before, kept in the database, its text from Pidgin's log
@@ -104,14 +105,18 @@ func (handler *Handler) find_in_chat(chat types.JID, found func(*CachedMessage) 
 	var pending *CachedMessage
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
 		cached := &handler.cachedMessages[i]
-		if cached.Chat.ToNonAD() != chat.ToNonAD() || !found(cached) {
+		if cached.Chat.ToNonAD() != chat.ToNonAD() {
+			continue
+		}
+		message := handler.settled(cached)
+		if message == nil || !found(message) {
 			continue
 		}
 		if !cached.pending {
-			return cached
+			return message
 		}
 		if pending == nil {
-			pending = cached
+			pending = message
 		}
 	}
 	// one heard before, kept in the database, its text from Pidgin's log
