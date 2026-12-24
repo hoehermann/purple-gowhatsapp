@@ -38,15 +38,23 @@ static const char *log_path(PurpleLog *log) {
     return data->path;
 }
 
-void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char *id, gboolean edit) {
-    if (id == NULL || id[0] == '\0' || log_path(log) == NULL) {
-        return;
+// where the log's file ends, the line just written with it, and its path: 0 if it is not one lines are found in
+long gowhatsapp_log_place(PurpleLog *log, const char **path) {
+    *path = log_path(log);
+    if (*path == NULL) {
+        return 0;
     }
     PurpleLogCommonLoggerData *data = log->logger_data;
     fflush(data->file);
     long end = ftell(data->file);
+    return end > 0 ? end : 0;
+}
+
+void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char *id, gboolean edit) {
+    const char *path = NULL;
+    long end = id != NULL && id[0] != '\0' ? gowhatsapp_log_place(log, &path) : 0;
     if (end > 0) {
-        gowhatsapp_go_message_logged(account, (char *)id, data->path, end, edit); // cgo does not support const
+        gowhatsapp_go_message_logged(account, (char *)id, (char *)path, end, edit); // cgo does not support const
     }
 }
 

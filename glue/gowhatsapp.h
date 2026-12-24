@@ -90,6 +90,7 @@ void gowhatsapp_send_file(PurpleConnection *pc, const gchar *who, const gchar *f
 void gowhatsapp_chat_send_file(PurpleConnection *pc, int id, const char *filename);
 
 // where a message's line is in Pidgin's log, for the store of messages
+long gowhatsapp_log_place(PurpleLog *log, const char **path);
 void gowhatsapp_store_logged(PurpleLog *log, PurpleAccount *account, const char *id, gboolean edit);
 void gowhatsapp_store_logged_conv(PurpleConversation *conv, const char *id, gboolean edit);
 // done to a chat on another device (gowhatsapp_message_type_chat_action)
