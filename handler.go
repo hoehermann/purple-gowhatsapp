@@ -114,6 +114,19 @@ func (handler *Handler) eventHandler(rawEvt interface{}) {
 		// TODO: handle historical conversations obtained by evt.Data.GetConversations() utilising client.ParseWebMessage
 	case *events.AppState:
 		log.Debugf("App state event: %+v / %+v", evt.Index, evt.SyncActionValue)
+	case *events.DeleteForMe:
+		// done on another device; a full sync replays what was done long ago: let be
+		if !evt.FromFullSync {
+			handler.handle_delete_for_me(evt.ChatJID, evt.MessageID)
+		}
+	case *events.ClearChat:
+		if !evt.FromFullSync {
+			handler.handle_clear_chat(evt.JID, false)
+		}
+	case *events.DeleteChat:
+		if !evt.FromFullSync {
+			handler.handle_clear_chat(evt.JID, true)
+		}
 	case *events.LoggedOut:
 		purple_error(handler.account, "Logged out. Please link again.", ERROR_FATAL)
 	case *events.QR:
