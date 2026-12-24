@@ -178,7 +178,7 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	}
 	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit {
 		if len(image_ids) > 0 {
-			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to edit: an edit cannot add a picture.")
+			handler.edit_refused(recipient, isGroup, "an edit cannot add a picture.", new_text)
 			return false
 		}
 		return handler.send_edit(recipient, isGroup, reference, new_text)
@@ -199,6 +199,7 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 			// injects the original message (with the image tag)
 			purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, send_response.Timestamp, pango_message, nil)
 		}
+		handler.note_echo(send_response.ID)
 		return true
 	}
 	is_vote, poll_reference, choices, err := parse_vote_command(pango_message)
@@ -363,11 +364,12 @@ func (handler *Handler) send_link_message(recipient types.JID, isGroup bool, lin
 	}
 	data := b.Bytes()
 	filename := filepath.Base(resp.Request.URL.Path)
-	_, err = handler.send_file_bytes(recipient, isGroup, data, filename, handler.check_url_trust(link), link)
+	send_response, err := handler.send_file_bytes(recipient, isGroup, data, filename, handler.check_url_trust(link), link)
 	if err != nil {
 		handler.log.Infof("Error while sending file: %s", err)
 		return false
 	} else {
+		handler.note_echo(send_response.ID)
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, fmt.Sprintf("%s has been forwarded.", link)) // TODO: specify whether image, video, audio or document message has been chosen
 		return true
 	}

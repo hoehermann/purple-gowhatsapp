@@ -30,6 +30,7 @@ static gboolean (*p_gtk_text_iter_forward_search)(const GtkTextIter *iter, const
 static const gchar *(*p_gtk_text_mark_get_name)(GtkTextMark *mark);
 static void (*p_gtk_text_view_window_to_buffer_coords)(GtkTextView *text_view, GtkTextWindowType win, gint window_x, gint window_y, gint *buffer_x, gint *buffer_y);
 static void (*p_gtk_text_view_get_iter_at_location)(GtkTextView *text_view, GtkTextIter *iter, gint x, gint y);
+static void (*p_gtk_text_view_get_iter_at_position)(GtkTextView *text_view, GtkTextIter *iter, gint *trailing, gint x, gint y);
 static void (*p_gtk_widget_get_pointer)(GtkWidget *widget, gint *x, gint *y);
 static void (*p_gtk_widget_modify_base)(GtkWidget *widget, GtkStateType state, const GdkColor *color);
 static void (*p_gtk_widget_grab_focus)(GtkWidget *widget);
@@ -51,6 +52,7 @@ static void (*p_gtk_imhtml_scroll_to_end)(GtkIMHtml *imhtml, gboolean smooth);
 static void (*p_gtk_tooltip_set_text)(GtkTooltip *tooltip, const gchar *text);
 static void (*p_gtk_text_buffer_apply_tag_by_name)(GtkTextBuffer *buffer, const gchar *name, const GtkTextIter *start, const GtkTextIter *end);
 static void (*p_gtk_imhtml_delete)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *end);
+static char *(*p_gtk_imhtml_get_text)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *stop);
 static void (*p_gtk_imhtml_insert_html_at_iter)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GtkTextIter *iter);
 static void (*p_gtk_imhtml_append_text_with_images)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GSList *unused);
 static gchar *(*p_gtk_imhtml_get_markup)(GtkIMHtml *imhtml);
@@ -129,9 +131,22 @@ static gboolean writing_first = FALSE;
 // libpurple's echo of an IM sent is written after the sending returns: the ID goes with the next message written only
 static gboolean echo_pending = FALSE;
 
+// no echo came (not to be shown, or held back by another plug-in): the ID is not the next message's
+static gboolean echo_over(gpointer data) {
+    if (echo_pending) {
+        echo_pending = FALSE;
+        gowhatsapp_pidgin_writing_message(NULL);
+    }
+    return FALSE;
+}
+
 void gowhatsapp_pidgin_echo_message(const char *id) {
     gowhatsapp_pidgin_writing_message(id);
     echo_pending = writing_id != NULL;
+    if (echo_pending) {
+        // the echo is written at once, before anything else is
+        g_timeout_add(0, echo_over, NULL);
+    }
 }
 
 /*
@@ -372,10 +387,11 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
         // trimmed away
         return FALSE;
     }
-    // compared with the text as last edited, or as the conversation shows it
+    // compared with the text as last edited, or as the conversation shows it: its smileys, shown
+    // as pictures, as the text they stand for
     char *key = g_strconcat(EDITED_KEY, id, NULL);
     const char *edited = g_object_get_data(G_OBJECT(buffer), key);
-    char *previous = edited != NULL ? plain_text(edited) : p_gtk_text_buffer_get_text(buffer, &body, &end, FALSE);
+    char *previous = edited != NULL ? plain_text(edited) : p_gtk_imhtml_get_text(imhtml, &body, &end);
     char *removed_color = tint_background((GtkWidget *)(imhtml), 0xFFFF, 0, 0);
     char *added_color = tint_background((GtkWidget *)(imhtml), 0, 0xC0C0, 0);
     char *marked = mark_changes(previous, html, removed_color, added_color);
@@ -999,7 +1015,10 @@ static gboolean populating_popup(GSignalInvocationHint *hint, guint count, const
     GtkTextIter where;
     p_gtk_widget_get_pointer(view, &x, &y);
     p_gtk_text_view_window_to_buffer_coords((GtkTextView *)(view), GTK_TEXT_WINDOW_WIDGET, x, y, &buffer_x, &buffer_y);
-    p_gtk_text_view_get_iter_at_location((GtkTextView *)(view), &where, buffer_x, buffer_y);
+    // the character under the pointer, or the last of its line, if past it: not the place after,
+    // which for the last of a message is past its end
+    gint trailing;
+    p_gtk_text_view_get_iter_at_position((GtkTextView *)(view), &where, &trailing, buffer_x, buffer_y);
     char *id = find_message_at(((GtkIMHtml *)view)->text_buffer, &where);
     char *text = id != NULL ? gowhatsapp_go_editable_text(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
     char *own = id != NULL ? gowhatsapp_go_own_reaction(purple_conversation_get_account(conv), (char *)chat_of(conv), id) : NULL;
@@ -1075,6 +1094,7 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_text_mark_get_name) &&
         LOOK_UP(self, gtk_text_view_window_to_buffer_coords) &&
         LOOK_UP(self, gtk_text_view_get_iter_at_location) &&
+        LOOK_UP(self, gtk_text_view_get_iter_at_position) &&
         LOOK_UP(self, gtk_widget_get_pointer) &&
         LOOK_UP(self, gtk_widget_modify_base) &&
         LOOK_UP(self, gtk_widget_grab_focus) &&
@@ -1083,6 +1103,7 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_menu_item_new_with_mnemonic) &&
         LOOK_UP(self, gtk_menu_shell_append) &&
         LOOK_UP(self, gtk_imhtml_delete) &&
+        LOOK_UP(self, gtk_imhtml_get_text) &&
         LOOK_UP(self, gtk_imhtml_insert_html_at_iter) &&
         LOOK_UP(self, gtk_imhtml_append_text_with_images) &&
         LOOK_UP(self, gtk_imhtml_get_markup) &&
