@@ -324,7 +324,11 @@ func (handler *Handler) send_reaction(recipient types.JID, isGroup bool, referen
 	}
 	cached_message := handler.lookup_cached_message_by_id(reference)
 	if cached_message == nil || cached_message.Chat.ToNonAD() != recipient.ToNonAD() {
-		cached_message = handler.lookup_cached_message_by_substring(recipient, reference)
+		cached_message = nil
+		// a word of its text; an ID, as Pidgin's menu gives, is none
+		if !is_message_id(reference) {
+			cached_message = handler.lookup_cached_message_by_substring(recipient, reference)
+		}
 	}
 	if cached_message == nil {
 		return fail("the message was not found in the cache.")
