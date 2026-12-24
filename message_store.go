@@ -61,10 +61,11 @@ const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 )`
 
 type message_db struct {
-	db    *sql.DB
-	owner string
-	floor sync.Mutex
-	known bool // whether the order goes on from the latest kept yet (see store_message)
+	db       *sql.DB
+	owner    string
+	old_file string // the cache an earlier version wrote, kept till read in whole (see open_message_store)
+	floor    sync.Mutex
+	known    bool // whether the order goes on from the latest kept yet (see store_message)
 }
 
 var message_dbs = struct {
@@ -101,7 +102,7 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		message_dbs.Unlock()
 		return
 	}
-	store := &message_db{db: db, owner: handler.username}
+	store := &message_db{db: db, owner: handler.username, old_file: old_file}
 	message_dbs.Lock()
 	message_dbs.stores[handler.account] = store
 	message_dbs.Unlock()
@@ -129,31 +130,34 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			stored, err := handler.stored_since(cached.ID)
 			switch {
 			case err != nil:
-				// not known: tried again with the file, neither its copy nor the store's taken for it till then
+				// not known: tried again with the file, its copy found in the cache till then, by a word
+				// in its order among those kept, as one not read in (see find_in_chat)
 				handler.log.Errorf("Failed to look message %s up in the database: %v", cached.ID, err)
 				failed++
+				cached.seq, cached.pending = seq, by_word
+				continue
 			case stored:
 				// its place in the order the file's too, which an earlier revision's try made the time it was read in
 				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
 					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
 					failed++
 				}
+				fresh, err := handler.stored_copy(cached.ID)
+				if err != nil {
+					// not to be read back: the file's copy kept, in the cache as one not read in and in
+					// the file, for another try
+					handler.log.Errorf("Failed to read message %s back from the database: %v", cached.ID, err)
+					failed++
+					cached.seq, cached.pending = seq, by_word
+					continue
+				}
 				// not looked up by a word among those kept: the store's copy (edited since, say) in the
 				// cache, in its place in the file; one deleted since, or not kept whole, not
-				if !by_word {
-					fresh, err := handler.stored_copy(cached.ID)
-					if err != nil {
-						// the file's copy kept, in the cache and in the file, for another try
-						handler.log.Errorf("Failed to read message %s back from the database: %v", cached.ID, err)
-						failed++
-						continue
-					}
-					if fresh != nil {
-						cached.Chat, cached.Sender, cached.Source, cached.Timestamp = fresh.Chat, fresh.Sender, fresh.Source, fresh.Timestamp
-						proto.Reset(&cached.Message)
-						proto.Merge(&cached.Message, &fresh.Message)
-						continue
-					}
+				if !by_word && fresh != nil {
+					cached.Chat, cached.Sender, cached.Source, cached.Timestamp = fresh.Chat, fresh.Sender, fresh.Source, fresh.Timestamp
+					proto.Reset(&cached.Message)
+					proto.Merge(&cached.Message, &fresh.Message)
+					continue
 				}
 			// with their text, as they have no line in the log known yet
 			case !handler.keep_message(&cached.Message, cached.ID, cached.Chat, cached.Sender, cached.Source, cached.Timestamp, seq, true):
@@ -511,7 +515,45 @@ func (handler *Handler) store_cleared(chats ...types.JID) {
 				handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
 			}
 		}
+		// nor read in again from the old cache file, kept for another try
+		if err := store.unfile(chats); err != nil {
+			handler.log.Errorf("Failed to take the messages of %v out of %s: %v", chats, store.old_file, err)
+		}
 	}
+}
+
+// the old cache file, kept for another try, without the messages of the chats cleared
+func (store *message_db) unfile(chats []types.JID) error {
+	if store.old_file == "" {
+		return nil
+	}
+	data, err := os.ReadFile(store.old_file)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var cached []CachedMessage
+	if err := json.Unmarshal(data, &cached); err != nil {
+		return err
+	}
+	kept := []*CachedMessage{}
+	for i := range cached {
+		if !slices.ContainsFunc(chats, func(chat types.JID) bool { return chat.ToNonAD() == cached[i].Chat.ToNonAD() }) {
+			kept = append(kept, &cached[i])
+		}
+	}
+	if len(kept) == len(cached) {
+		return nil
+	}
+	if data, err = json.Marshal(kept); err != nil {
+		return err
+	}
+	// written whole before it takes the file's place: a file cut short is not read at all
+	if err := os.WriteFile(store.old_file+".new", data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(store.old_file+".new", store.old_file)
 }
 
 /*

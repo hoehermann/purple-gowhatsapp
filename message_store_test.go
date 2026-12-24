@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -735,5 +736,118 @@ func TestSeqFloor(t *testing.T) {
 	handler.open_message_store(store.db, filepath.Join(t.TempDir(), "none.json"))
 	if seq := next_seq(); seq <= ahead {
 		t.Errorf("next %d, not after %d", seq, ahead)
+	}
+}
+
+// Rows kept before that cannot be read (the store failing to look one up, or to decode it): the
+// file's copy kept in the cache, found by its ID, and by a word only as one not read in, which a
+// message kept since comes before; the file kept for another try. Whether or not a word is looked
+// up among those kept.
+func TestImportUnreadable(t *testing.T) {
+	for _, limit := range []int{10, 0} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			handler, store := test_store(t)
+			saved := stored_lookup_limit
+			defer func() { stored_lookup_limit = saved }()
+			stored_lookup_limit = func(*Handler) int { return limit }
+			chat, _ := types.ParseJID("120363000000000000@g.us")
+			sent := time.Now().Add(-time.Hour).Truncate(time.Second)
+			handler.cachedMessages = []CachedMessage{
+				{ID: "UNREAD", Chat: chat, Sender: chat, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("стара вишня")}},
+				{ID: "BROKEN", Chat: chat, Sender: chat, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("зламана вишня")}},
+			}
+			file := filepath.Join(t.TempDir(), "cache.json")
+			handler.SaveCachedMessages(file)
+			handler.cachedMessages = nil
+			// a deletion mark that is no number: not to be looked up; parts that are no base64: not to be read back
+			if _, err := store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, deleted) VALUES ($1, 'UNREAD', $2, 'x')`, store.owner, chat.String()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, parts, seq) VALUES ($1, 'BROKEN', $2, '!', 1)`, store.owner, chat.String()); err != nil {
+				t.Fatal(err)
+			}
+			handler.open_message_store(store.db, file)
+			for _, id := range []string{"UNREAD", "BROKEN"} {
+				if m := handler.lookup_cached_message_by_id(id); m == nil || !strings.Contains(message_text(&m.Message), "вишня") {
+					t.Errorf("%s not found by its ID", id)
+				}
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Errorf("the file not kept for another try: %v", err)
+			}
+			if limit == 0 {
+				return
+			}
+			handler.store_message(&waE2E.Message{Conversation: proto.String("нова вишня")}, "SINCE", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+			if m := handler.lookup_cached_message_by_substring(chat, "вишня"); m == nil || m.ID != "SINCE" {
+				t.Errorf("not SINCE found")
+			}
+		})
+	}
+}
+
+// A chat cleared while the old cache file is kept for another try: its messages taken out of the
+// file, not read in again; those of another chat read in as the file is
+func TestClearedOldFile(t *testing.T) {
+	handler, store := test_store(t)
+	cleared, _ := types.ParseJID("120363000000000001@g.us")
+	other, _ := types.ParseJID("120363000000000002@g.us")
+	sent := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.cachedMessages = []CachedMessage{
+		{ID: "CLEARED_FAILED", Chat: cleared, Sender: cleared, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("one")}},
+		{ID: "CLEARED_READ", Chat: cleared, Sender: cleared, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("two")}},
+		{ID: "OTHER_FAILED", Chat: other, Sender: other, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("three")}},
+	}
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	if _, err := store.db.Exec(`CREATE TRIGGER failing BEFORE INSERT ON gowhatsapp_messages WHEN NEW.message_id LIKE '%_FAILED' BEGIN SELECT RAISE(ABORT, 'failing'); END`); err != nil {
+		t.Fatal(err)
+	}
+	handler.open_message_store(store.db, file)
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("the file not kept for another try: %v", err)
+	}
+	handler.store_cleared(cleared)
+	if _, err := store.db.Exec(`DROP TRIGGER failing`); err != nil {
+		t.Fatal(err)
+	}
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	for id, want := range map[string]bool{"CLEARED_FAILED": false, "CLEARED_READ": false, "OTHER_FAILED": true} {
+		if got := handler.stored_message(id) != nil; got != want {
+			t.Errorf("%s kept: %v", id, got)
+		}
+	}
+	if _, err := os.Stat(file + ".imported"); err != nil {
+		t.Errorf("the file not read in whole: %v", err)
+	}
+}
+
+// Our message looked up by a word among those kept too, not another's that came later
+func TestOwnWordLookupStored(t *testing.T) {
+	handler, _ := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 10 }
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("моє яблуко")}, "MINE", chat, chat, types.MessageSource{Chat: chat, IsFromMe: true}, time.Now())
+	handler.store_message(&waE2E.Message{Conversation: proto.String("чуже яблуко")}, "THEIRS", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	if m := handler.lookup_own_message_by_substring(chat, "яблуко"); m == nil || m.ID != "MINE" {
+		t.Errorf("not MINE found")
+	}
+}
+
+// A message referred to from another chat (a reaction to it, its deletion): not described there
+func TestDescribedInItsChat(t *testing.T) {
+	handler, _ := test_store(t)
+	chat, _ := types.ParseJID("120363000000000001@g.us")
+	other, _ := types.ParseJID("120363000000000002@g.us")
+	handler.store_message(&waE2E.Message{Conversation: proto.String("таємна груша")}, "SECRET", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	if got := handler.describe_cached_message(chat, "SECRET"); !strings.Contains(got, "таємна груша") {
+		t.Errorf("in its chat: %s", got)
+	}
+	if got := handler.describe_cached_message(other, "SECRET"); strings.Contains(got, "груша") {
+		t.Errorf("in another chat: %s", got)
 	}
 }
