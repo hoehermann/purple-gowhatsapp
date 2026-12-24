@@ -809,9 +809,10 @@ func (handler *Handler) store_logged(id types.MessageID, path string, end int64,
 		edit_flag = 1
 	}
 	var chat, parts, log_path string
+	var log_end int64
 	var log_edit int
-	err := store.db.QueryRow(`SELECT chat, parts, log_path, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
-		store.owner, id).Scan(&chat, &parts, &log_path, &log_edit)
+	err := store.db.QueryRow(`SELECT chat, parts, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &parts, &log_path, &log_end, &log_edit)
 	switch {
 	case err == sql.ErrNoRows:
 		_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
@@ -821,11 +822,8 @@ func (handler *Handler) store_logged(id types.MessageID, path string, end int64,
 		if !edit && log_edit != 0 {
 			return
 		}
-		if !edit && log_path != "" {
-			// logged anew, as the phone told it again: the text may be nowhere but where it was
-			if _, found := read_logged(path, end, false, id); !found {
-				return
-			}
+		if !edit && chat != "" && !text_as_logged(parts, log_path, log_end, path, end, id) {
+			return
 		}
 		if edit && chat != "" {
 			if text, ok := kept_text(parts); !ok || logged_text(path, end, true, id) != text {
@@ -841,6 +839,31 @@ func (handler *Handler) store_logged(id types.MessageID, path string, end int64,
 		return
 	}
 	handler.strip_logged_text(store, id)
+}
+
+/*
+ * Whether a message kept without its text, which is read from the log, has it in the line given
+ * now: the phone may have told it again, a medium by what it is ("[Sent an image.]"), which is no
+ * caption. As the line known before has it; that gone, a text's is taken, there being no other.
+ */
+func text_as_logged(parts string, known_path string, known_end int64, path string, end int64, id types.MessageID) bool {
+	var message waE2E.Message
+	if data, err := base64.StdEncoding.DecodeString(parts); err != nil || proto.Unmarshal(data, &message) != nil || !text_dropped(&message) {
+		return true // its text is not read from the log
+	}
+	text, found := read_logged(path, end, false, id)
+	if !found {
+		return false
+	}
+	if known_path == "" {
+		// nothing was dropped: a medium with no caption
+		return text == "" || text_lost(&message)
+	}
+	known, found, err := read_log_line(known_path, known_end, false, id)
+	if err != nil {
+		return false
+	}
+	return found && text == known || !found && text_lost(&message)
 }
 
 /*

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/base64"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,5 +211,73 @@ func TestLoggedAnew(t *testing.T) {
 	handler.store_logged("ID", anew, ends[0], false)
 	if where() != anew {
 		t.Errorf("not taken to be in the log it is in")
+	}
+	// a text's log gone, it is where it is told again
+	os.Remove(anew)
+	handler.store_logged("ID", old, ends[0], false)
+	if kept := handler.stored_message("ID"); where() != old || kept == nil || kept.Message.GetConversation() != "привіт" {
+		t.Errorf("not had from the log told again: %v", kept)
+	}
+}
+
+// Nor is a picture's caption taken from a line which tells of the picture in place of it
+func TestPictureLoggedAnew(t *testing.T) {
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	head := `<span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> `
+	link := `<a href="whatsmeow://x">image/png, 4 kB</a><br>`
+	marker := `<!--gowhatsapp-message ID-->`
+	for name, test := range map[string]struct {
+		caption       *string
+		before, after string
+		moved         bool
+	}{
+		"captioned, told":   {proto.String("слива"), link + "слива", "[Sent an image.] слива", false},
+		"captioned, same":   {proto.String("слива"), link + "слива", link + "слива", true},
+		"no caption, told":  {nil, link, "[Sent an image.]", false},
+		"never logged":      {nil, "", "[Sent an image.]", false},
+		"never logged, now": {nil, "", link, true},
+		"no line":           {nil, link, "-", false},
+		"log gone, told":    {proto.String("слива"), "gone" + link + "слива", "[Sent an image.] слива", false},
+	} {
+		handler, store := test_store(t)
+		handler.store_message(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: test.caption}}, "ID", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+		if test.before != "" {
+			before, gone := strings.CutPrefix(test.before, "gone")
+			path, ends := test_log(t, head+before+marker)
+			handler.store_logged("ID", path, ends[0], false)
+			if gone {
+				// and the caption with it, not to be made up
+				os.Remove(path)
+				test.caption = nil
+			}
+		}
+		line := head + test.after + marker
+		if test.after == "-" {
+			line = head
+		}
+		path, ends := test_log(t, line)
+		handler.store_logged("ID", path, ends[0], false)
+		var at string
+		store.db.QueryRow(`SELECT log_path FROM gowhatsapp_messages WHERE account = $1 AND message_id = 'ID'`, store.owner).Scan(&at)
+		if (at == path) != test.moved {
+			t.Errorf("%s: moved %v", name, at == path)
+		}
+		want := ""
+		if test.caption != nil {
+			want = *test.caption
+		}
+		if kept := handler.stored_message("ID"); kept == nil || kept.Message.GetImageMessage().GetCaption() != want {
+			t.Errorf("%s: kept as %v", name, kept)
+		}
+	}
+}
+
+// A message deleted since the phone gave it is not shown
+func TestHistoryDeletedSince(t *testing.T) {
+	handler, _ := test_store(t)
+	handler.store_deletion("ME", deleted_for_me_only)
+	handler.store_deletion("ALL", deleted_for_all)
+	if kept := handler.not_deleted_since([]historyEntry{{id: "A"}, {id: "ME"}, {id: "ALL"}, {id: "B"}}); len(kept) != 2 || kept[0].id != "A" || kept[1].id != "B" {
+		t.Errorf("shown: %v", kept)
 	}
 }

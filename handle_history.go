@@ -478,6 +478,17 @@ func sort_history_entries(entries []historyEntry) {
 	})
 }
 
+// the entries not deleted, as may have been told of since the phone gave them
+func (handler *Handler) not_deleted_since(entries []historyEntry) []historyEntry {
+	kept := entries[:0]
+	for _, entry := range entries {
+		if handler.stored_deletion(entry.id) == not_deleted {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
 /*
  * The entries the logs do not have, which start where past says: those sent before, and those of
  * that very second not logged, if it is known which are
@@ -739,7 +750,7 @@ func (handler *Handler) handle_history_sync(data *waHistorySync.HistorySync) {
 			handler.log.Infof("History for %s: the chat was cleared since it was asked about, dropped.", chat)
 			continue
 		}
-		for _, entry := range entries {
+		for _, entry := range handler.not_deleted_since(entries) {
 			var pushName *string
 			if entry.pushName != "" {
 				name := entry.pushName

@@ -2018,8 +2018,8 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
     GPtrArray *paths = list_logs(conv);
     GString *ids = g_string_new(NULL);
     gboolean found = FALSE, all_known = TRUE;
-    // the minute and the second of the start, as a line of that time has them
-    char *minute = NULL, *second = NULL;
+    // the second of the start, as a line of that time has it: the minute depends on the log's time zone
+    char *second = NULL;
     *start = 0;
     // to the end: a file accepted later is logged late, with the time it was sent
     for (guint p = 0; p < paths->len; p++) {
@@ -2038,14 +2038,12 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
             if (line_time != NULL && line_time != line) {
                 if (*start == 0) {
                     *start = gowhatsapp_logged_time(path, line);
-                    struct tm *tm = localtime(start);
-                    minute = g_strdup(purple_utf8_strftime("%M", tm));
-                    second = g_strdup(purple_utf8_strftime("%S", tm));
+                    second = g_strdup(purple_utf8_strftime("%S", localtime(start)));
                 }
                 // the time read only where it can be that one, there being many lines
                 const char *time_end = strstr(line_time, LOG_TIME_END);
                 gssize length = time_end != NULL ? time_end - line_time : -1;
-                if (g_strstr_len(line_time, length, minute) == NULL || g_strstr_len(line_time, length, second) == NULL || gowhatsapp_logged_time(path, line) != *start) {
+                if (g_strstr_len(line_time, length, second) == NULL || gowhatsapp_logged_time(path, line) != *start) {
                     // of another time
                 } else if (end == NULL) {
                     all_known = FALSE;
@@ -2071,7 +2069,6 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
         }
     }
     g_ptr_array_free(paths, TRUE);
-    g_free(minute);
     g_free(second);
     *start_ids = g_string_free(ids, !all_known);
     return found;
@@ -2324,12 +2321,14 @@ gboolean gowhatsapp_pidgin_history_available(void) {
 
 /*
  * An answer's log taken back: deleted, or, where libpurple appended it to a log of the same name
- * (begun the same second), cut back to the documents before it, each begun with its own header
+ * (begun the same second), cut back to the documents before it, each begun with its own header.
+ * Cut in place, which needs no room on the disk, nor the folder to be writable.
  */
 static void take_back_log(const char *path) {
     char *content = NULL;
     gsize length = 0;
     if (!g_file_get_contents(path, &content, &length, NULL)) {
+        purple_debug_warning(GOWHATSAPP_NAME, "Could not read %s to take a cut-off answer of the phone out of it.\n", path);
         return;
     }
     const char *first = strstr(content, "<html>");
@@ -2339,9 +2338,9 @@ static void take_back_log(const char *path) {
     }
     if (first == NULL) {
         // not a log as libpurple writes one: left be
-    } else if (last == first) {
-        g_unlink(path);
-    } else if (!g_file_set_contents(path, content, last - content, NULL)) {
+    } else if (last == first && g_unlink(path) == 0) {
+        // nothing else in it
+    } else if (truncate(path, last == first ? 0 : last - content) != 0) {
         purple_debug_warning(GOWHATSAPP_NAME, "Could not take a cut-off answer of the phone out of %s.\n", path);
     }
     g_free(content);
