@@ -47,7 +47,7 @@ void gowhatsapp_display_text_message(
         flags |= PURPLE_MESSAGE_RECV;
         // in a group, one mentioning the user, or answering one of the user's, as the sender's app says
         // unless the member's mentions are muted, everywhere or in this group
-        if (isGroup && messageId != NULL && gowhatsapp_go_mentions_me((char *)messageId) &&
+        if (isGroup && messageId != NULL && gowhatsapp_go_mentions_me(account, (char *)messageId) &&
             !gowhatsapp_member_mentions_muted(account, remoteJid, senderJid)) {
             flags |= PURPLE_MESSAGE_NICK;
         }

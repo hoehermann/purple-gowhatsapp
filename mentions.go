@@ -13,12 +13,18 @@ import (
 
 /*
  * The group messages that mention the user, or answer one of the user's: as the sender's app lists
- * them, for Pidgin to take each for one naming the user. Asked for once each, as shown.
+ * them, for Pidgin to take each for one naming the user. Asked for once each, as shown. By account:
+ * two of them may be in one group, and get the same message, by the same ID.
  */
+type mention struct {
+	account *PurpleAccount
+	id      string
+}
+
 var mentioning = struct {
 	sync.Mutex
-	ids map[string]bool
-}{ids: map[string]bool{}}
+	ids map[mention]bool
+}{ids: map[mention]bool{}}
 
 // the context of whichever kind the message is, telling what it mentions and answers
 func message_context(message *waE2E.Message) *waE2E.ContextInfo {
@@ -66,20 +72,26 @@ func (handler *Handler) mentions_me(message *waE2E.Message) bool {
 	return false
 }
 
-func remember_mentioning(id string) {
+func remember_mentioning(account *PurpleAccount, id string) {
 	mentioning.Lock()
-	mentioning.ids[id] = true
+	mentioning.ids[mention{account, id}] = true
 	mentioning.Unlock()
 }
 
-//export gowhatsapp_go_mentions_me
-func gowhatsapp_go_mentions_me(id *C.char) C.int {
+// whether the message was remembered, for that account; no longer after
+func take_mentioning(account *PurpleAccount, id string) bool {
 	mentioning.Lock()
 	defer mentioning.Unlock()
-	key := C.GoString(id)
-	if !mentioning.ids[key] {
-		return 0
-	}
+	key := mention{account, id}
+	remembered := mentioning.ids[key]
 	delete(mentioning.ids, key)
-	return 1
+	return remembered
+}
+
+//export gowhatsapp_go_mentions_me
+func gowhatsapp_go_mentions_me(account *PurpleAccount, id *C.char) C.int {
+	if take_mentioning(account, C.GoString(id)) {
+		return 1
+	}
+	return 0
 }
