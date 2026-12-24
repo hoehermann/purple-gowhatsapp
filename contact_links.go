@@ -6,6 +6,7 @@ package main
 import "C"
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"net/url"
@@ -60,17 +61,50 @@ func (handler *Handler) contact_link(display_name string, vcard string, id strin
 	if name == "" {
 		name = "contact"
 	}
-	// one file per contact in the message, the same message saving to the same file again; the name
-	// cut short, at a whole character, for the file's name to stay within 255 bytes
-	suffix := sanitize_file_name(fmt.Sprintf(" %s-%d.vcf", id, index))
-	file_name := truncate_utf8(sanitize_file_name(name), 255-len(suffix)) + suffix
-	path := filepath.Join(directory, file_name)
-	if err := os.WriteFile(path, []byte(vcard), 0600); err != nil {
+	path, err := save_vcard(directory, sanitize_file_name(name), sanitize_file_name(fmt.Sprintf(" %s-%d", id, index)), []byte(vcard))
+	if err != nil {
 		handler.log.Warnf("Cannot save the vCard of %s: %v", name, err)
 		return ""
 	}
+	file_name := filepath.Base(path)
 	uri := (&url.URL{Scheme: "file", Path: path}).String()
 	return fmt.Sprintf(`<br><a href="%s">%s</a>`, html.EscapeString(link_target(uri)), html.EscapeString(file_name))
+}
+
+/*
+ * Saves a vCard to a file of its own, and gives its path: one per contact in the message, the same
+ * message saving to the same file again. A file of that name with another card is left as it is,
+ * for the link given to it before, and this one numbered: a message's ID is chosen by its sender.
+ * The name is cut short, at a whole character, for the file's name to stay within 255 bytes.
+ */
+func save_vcard(directory string, name string, suffix string, vcard []byte) (string, error) {
+	const most = 100
+	for number := 1; number <= most; number++ {
+		ending := suffix + ".vcf"
+		if number > 1 {
+			ending = fmt.Sprintf("%s (%d).vcf", suffix, number)
+		}
+		path := filepath.Join(directory, truncate_utf8(name, 255-len(ending))+ending)
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if os.IsExist(err) {
+			if saved, err := os.ReadFile(path); err == nil && bytes.Equal(saved, vcard) {
+				return path, nil
+			}
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		_, err = file.Write(vcard)
+		if closed := file.Close(); err == nil {
+			err = closed
+		}
+		if err != nil {
+			os.Remove(path) // not left cut short
+			return "", err
+		}
+		return path, nil
+	}
+	return "", fmt.Errorf("%d files of that name already", most)
 }
 
 // A shared location's geo: URI, as HTML, after a line break, showing its coordinates
