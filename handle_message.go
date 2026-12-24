@@ -342,7 +342,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		return
 	}
 	if info.MessageSource.IsGroup && !info.MessageSource.IsFromMe && handler.mentions_me(message) {
-		remember_mentioning(info.ID)
+		remember_mentioning(handler.account, info.ID)
 	}
 	if text != "" {
 		text := escape_text(text)

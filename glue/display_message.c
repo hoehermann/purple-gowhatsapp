@@ -45,7 +45,7 @@ void gowhatsapp_display_text_message(
     } else {
         flags |= PURPLE_MESSAGE_RECV;
         // in a group, one mentioning the user, or answering one of the user's, as the sender's app says
-        if (isGroup && messageId != NULL && gowhatsapp_go_mentions_me((char *)messageId)) {
+        if (isGroup && messageId != NULL && gowhatsapp_go_mentions_me(account, (char *)messageId)) {
             flags |= PURPLE_MESSAGE_NICK;
         }
     }
