@@ -107,16 +107,13 @@ func parse_edit_command(text string) (bool, string, string) {
 }
 
 /*
- * The most recent message of ours in the chat containing the needle.
+ * The most recent message of ours in the chat containing the needle: in the cache, else among
+ * those kept (see find_in_chat).
  */
 func (handler *Handler) lookup_own_message_by_substring(chat types.JID, needle string) *CachedMessage {
-	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		cached_message := &handler.cachedMessages[i]
-		if cached_message.Source.IsFromMe && cached_message.Chat.ToNonAD() == chat.ToNonAD() && strings.Contains(message_text(&cached_message.Message), needle) {
-			return cached_message
-		}
-	}
-	return nil
+	return handler.find_in_chat(chat, func(cached_message *CachedMessage) bool {
+		return cached_message.Source.IsFromMe && strings.Contains(message_text(&cached_message.Message), needle)
+	})
 }
 
 /*
