@@ -55,6 +55,25 @@ func phone_digits(text string) string {
 	return digits
 }
 
+// a name as others chose it, on one line, and without what separates those found (see encode_invitees)
+func plain_name(name string) string {
+	return strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, name))
+}
+
+// those found, as the C side takes them: each as "ID\x1flabel\x1fdetails", separated by "\x1e"
+func encode_invitees(found []invitee) string {
+	encoded := []string{}
+	for _, one := range found {
+		encoded = append(encoded, one.jid.String()+"\x1f"+plain_name(one.label)+"\x1f"+plain_name(one.details))
+	}
+	return strings.Join(encoded, "\x1e")
+}
+
 func (handler *Handler) invitee_of(jid types.JID, contacts map[types.JID]types.ContactInfo) invitee {
 	found := invitee{jid: jid, label: "+" + jid.User, details: "+" + jid.User}
 	if names := contact_names(contacts[jid]); len(names) > 0 {
@@ -74,6 +93,10 @@ func (handler *Handler) invitee_of(jid types.JID, contacts map[types.JID]types.C
 // those found, and whether only by part of a name, not as typed
 func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 	typed = strings.TrimSpace(typed)
+	if typed == "" {
+		// which every name has in it
+		return nil, false
+	}
 	ctx := context.TODO()
 	contacts, err := handler.client.Store.Contacts.GetAllContacts(ctx)
 	if err != nil {
@@ -135,8 +158,7 @@ func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 
 /*
  * Finds who might be meant, in the background, as a number is looked up on WhatsApp; told to the
- * C side, which asks which, if need be, in purple's main loop. Each as "ID\x1flabel\x1fdetails",
- * separated by "\x1e".
+ * C side, which asks which, if need be, in purple's main loop.
  */
 //export gowhatsapp_go_find_invitees
 func gowhatsapp_go_find_invitees(account *PurpleAccount, chat *C.char, typed *C.char) {
@@ -148,13 +170,9 @@ func gowhatsapp_go_find_invitees(account *PurpleAccount, chat *C.char, typed *C.
 	text := C.GoString(typed)
 	go func() {
 		found, loose := handler.find_invitees(text)
-		encoded := []string{}
-		for _, one := range found {
-			encoded = append(encoded, one.jid.String()+"\x1f"+one.label+"\x1f"+one.details)
-		}
 		c_chat := C.CString(chat_jid)
 		c_typed := C.CString(text)
-		c_found := C.CString(strings.Join(encoded, "\x1e"))
+		c_found := C.CString(encode_invitees(found))
 		c_loose := C.int(0)
 		if loose {
 			c_loose = 1
@@ -208,7 +226,16 @@ func gowhatsapp_go_add_participants(account *PurpleAccount, chat *C.char, jids *
 		}
 		for _, result := range results {
 			if result.Error != 0 {
-				who := purple_get_alias(handler.account, handler.lidToPn(result.JID, "invite").ToNonAD().String())
+				refused := handler.lidToPn(result.JID, "invite").ToNonAD()
+				who := purple_get_alias(handler.account, refused.String())
+				if who == refused.String() {
+					// not in the buddy list: by the contact's name, or the number
+					contacts := map[types.JID]types.ContactInfo{}
+					if contact, err := handler.client.Store.Contacts.GetContact(context.TODO(), refused); err == nil {
+						contacts[refused] = contact
+					}
+					who = handler.invitee_of(refused, contacts).label
+				}
 				purple_display_system_message(handler.account, chat_jid, true, html.EscapeString(fmt.Sprintf("Cannot add user to group: %s: %s.", who, add_refusal(result.Error))))
 			}
 		}
