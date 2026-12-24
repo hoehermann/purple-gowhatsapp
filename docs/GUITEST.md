@@ -278,6 +278,9 @@ Have the test group get a message, and send one there; restart Pidgin.
 * After the restart, the earlier message (no longer in the cache) can still be replied to,
   reacted to, forwarded, and, if ours and recent, edited and deleted: its text is read back from
   its line in the log, WhatsApp's marks (`*bold*` and the like) as they were.
+* With that log made unreadable (`chmod 000`) after the restart, `?edit <id> text` and
+  `?reply <id> text` are refused with a notice, and `?react <id> 🔒` still works. With its mode put
+  back, the reply quotes the message, and the edit goes through.
 * A file `<account>.json` an earlier version wrote is read in once, then renamed `.imported`.
 
 ### S2. Edits and deletions
