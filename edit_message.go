@@ -125,7 +125,7 @@ func (handler *Handler) lookup_editable_message(chat types.JID, id string) *Cach
 	if cached_message == nil || !cached_message.Source.IsFromMe || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
 		return nil
 	}
-	if time.Since(cached_message.Timestamp) > whatsmeow.EditWindow || !has_message_text(&cached_message.Message) {
+	if cached_message.unread || time.Since(cached_message.Timestamp) > whatsmeow.EditWindow || !has_message_text(&cached_message.Message) {
 		return nil
 	}
 	return cached_message

@@ -57,6 +57,10 @@ func (handler *Handler) prepare_reply(chat types.JID, text string) (bool, *Cache
 			cached_message = handler.lookup_cached_message_by_substring(chat, parts[1])
 		}
 		if cached_message != nil && text_lost(&cached_message.Message) {
+			// or one the cache has not whole (a location, a contact), the store has
+			cached_message = handler.stored_message(cached_message.ID)
+		}
+		if cached_message != nil && (cached_message.unread || text_lost(&cached_message.Message)) {
 			// nothing to quote; reacted to or deleted by its ID, it still can be
 			cached_message = nil
 		}

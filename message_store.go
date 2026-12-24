@@ -319,9 +319,9 @@ func (state *kept_state) take_logged_edit(cached *CachedMessage) error {
 /*
  * A message of the cache, to be acted on. One of the old cache file which the store could not be
  * asked about as the file was read may have been deleted or edited since the file was written: the
- * store is asked again. None while that is still not known, or the text, an edit's say, not to be
- * read now, or if deleted; the store's copy, unless damaged, else the file's, as edited since by a
- * notice in the log.
+ * store is asked again. None while that is still not known, or if deleted; the store's copy, unless
+ * damaged, else the file's, as edited since by a notice in the log. Without its text, if the log
+ * that has it is not to be read now: to be reacted to or deleted only.
  */
 func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	if !cached.unsure {
@@ -336,14 +336,18 @@ func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	}
 	if state.whole {
 		fresh, err := handler.stored_copy(cached.ID)
-		if err == nil {
+		if err == nil || fresh != nil {
 			return fresh
 		} else if !errors.Is(err, err_damaged) {
 			return nil
 		}
 	}
 	if state.take_logged_edit(cached) != nil {
-		return nil
+		// known not deleted, but its text in the file older than the edit
+		stale := &CachedMessage{ID: cached.ID, Chat: cached.Chat, Sender: cached.Sender, Source: cached.Source,
+			Timestamp: cached.Timestamp, seq: cached.seq, unread: true}
+		proto.Merge(&stale.Message, without_text(&cached.Message))
+		return stale
 	}
 	if !state.whole {
 		// known now: what comes after is made in the cache too
@@ -977,7 +981,8 @@ func (handler *Handler) edited_text(id types.MessageID) (string, bool) {
 	return read_logged(log_path, log_end, true, id)
 }
 
-// a message not in memory, from the store: with its text from the log; nil if not kept, or deleted
+// a message not in memory, from the store: with its text from the log, or marked unread while that is
+// not to be read; nil if not kept, or deleted
 func (handler *Handler) stored_message(id string) *CachedMessage {
 	cached, _ := handler.stored_copy(id)
 	return cached
@@ -986,8 +991,8 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 // a row whose message is not to be had from it, ever
 var err_damaged = errors.New("damaged")
 
-// the same; nil and no error if not kept, or deleted; an error if it, or its text in the log, could
-// not be read
+// the same; nil and no error if not kept, or deleted; an error if it could not be read, with the
+// message if only its text in the log could not
 func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	store := handler.message_db()
 	if store == nil || id == "" {
@@ -1021,7 +1026,8 @@ func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	if log_path != "" && text_dropped(&cached.Message) {
 		text, _, err := read_log_line(log_path, log_end, log_edit != 0, id)
 		if err != nil {
-			return nil, err
+			cached.unread = true
+			return cached, err
 		}
 		if text != "" {
 			with_text(&cached.Message, text)

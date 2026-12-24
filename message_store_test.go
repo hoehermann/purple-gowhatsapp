@@ -1004,6 +1004,7 @@ func TestUnreadSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	const no_result = "(none)" // not one found with no text
+	const unread = "(unread)"  // found by its ID only, marked so
 	for _, limit := range []int{10, 0} {
 		for name, state := range map[string]struct {
 			mend string
@@ -1018,7 +1019,7 @@ func TestUnreadSettled(t *testing.T) {
 			// there, but not to be read now: a time that is no number
 			"failing": {`UPDATE gowhatsapp_messages SET deleted = 0, sent = 'x'`, nil, no_result},
 			// nor its text, kept in a log which is no file
-			"no log": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '', log_path = $1, log_end = 10`, []any{t.TempDir()}, no_result},
+			"no log": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '', log_path = $1, log_end = 10`, []any{t.TempDir()}, unread},
 			// never to be read: the file's text, or that of an edit the log has
 			"damaged":        {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!'`, nil, "стара вишня"},
 			"damaged logged": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!', log_path = $1, log_end = $2, log_edit = 1`, []any{path, ends[0]}, "нова вишня"},
@@ -1046,6 +1047,12 @@ func TestUnreadSettled(t *testing.T) {
 					got := no_result
 					if m != nil {
 						got = message_text(&m.Message)
+						if m.unread && got == "" {
+							got = unread
+						}
+					}
+					if state.want == unread && how == "a word" && got == no_result {
+						continue
 					}
 					if got != state.want {
 						t.Errorf("by %s: %q, not %q", how, got, state.want)
@@ -1138,7 +1145,7 @@ func TestImportLoggedEditUnreadable(t *testing.T) {
 				if err := os.Chmod(path, 0); err != nil {
 					t.Fatal(err)
 				}
-				// by its ID, and by a word: the same
+				// by its ID, and by a word: the same, but for one unread, found by its ID only
 				text := func() string {
 					by_id, by_word := "(none)", "(none)"
 					if m := handler.lookup_cached_message_by_substring(chat, "слива"); m != nil {
@@ -1146,6 +1153,9 @@ func TestImportLoggedEditUnreadable(t *testing.T) {
 					}
 					if m := handler.lookup_cached_message_by_id("EDITED"); m != nil {
 						by_id = message_text(&m.Message)
+						if m.unread && by_id == "" && by_word == "(none)" {
+							return "(unread)"
+						}
 					}
 					if by_id != by_word {
 						t.Errorf("by its ID %q, by a word %q", by_id, by_word)
@@ -1156,8 +1166,8 @@ func TestImportLoggedEditUnreadable(t *testing.T) {
 				if _, err := os.Stat(file); err != nil {
 					t.Errorf("the file not kept for another try: %v", err)
 				}
-				if got := text(); got != "(none)" {
-					t.Errorf("found with the log not to be read: %q", got)
+				if got := text(); got != "(unread)" {
+					t.Errorf("with the log not to be read: %q", got)
 				}
 				want := "нова слива"
 				if gone {
@@ -1228,8 +1238,8 @@ func TestImportTextUnreadable(t *testing.T) {
 	}
 }
 
-// A log not to be read now: a message whose text it has not found, rather than with no text, but
-// found once it can be; one with no text of its own found all the same, none of the log's put into it
+// A log not to be read now: a message whose text it has marked unread, and not quoted, till it can
+// be; one with no text of its own not affected, none of the log's put into it
 func TestStoredTextUnreadable(t *testing.T) {
 	chat, _ := types.ParseJID("120363000000000000@g.us")
 	secret := &waE2E.MessageContextInfo{MessageSecret: []byte("secret")}
@@ -1262,8 +1272,12 @@ func TestStoredTextUnreadable(t *testing.T) {
 			if err := os.Mkdir(path, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if m := handler.lookup_cached_message_by_id("KEPT"); (m == nil) != c.text {
-				t.Errorf("found with the log not to be read: %v", m != nil)
+			// to be reacted to or deleted, but not quoted without its text
+			if m := handler.lookup_cached_message_by_id("KEPT"); m == nil || m.unread != c.text {
+				t.Errorf("with the log not to be read: %v", m)
+			}
+			if is_reply, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); !is_reply || (m == nil) != c.text {
+				t.Errorf("the log not to be read, replied to: %v", m != nil)
 			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
@@ -1279,6 +1293,12 @@ func TestStoredTextUnreadable(t *testing.T) {
 			if _, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); m == nil {
 				t.Errorf("not replied to")
 			}
+			// in the cache with none of what it is, as add_to_cache has a location or a contact: the store's
+			handler.cachedMessages = []CachedMessage{{ID: "KEPT", Chat: chat, Sender: chat}}
+			if _, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); m == nil || !proto.Equal(&m.Message, c.message) {
+				t.Errorf("not whole in the cache, replied to: %v", m)
+			}
+			handler.cachedMessages = nil
 			// the log deleted: still there to be reacted to, but one that is all text is not quoted with none
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
@@ -1291,5 +1311,18 @@ func TestStoredTextUnreadable(t *testing.T) {
 				t.Errorf("its log deleted, replied to: %v", m != nil)
 			}
 		})
+	}
+}
+
+// One of ours with its text in a log not to be read now: not offered for an edit of no text
+func TestUnreadNotEdited(t *testing.T) {
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler, _ := test_store(t)
+	for _, unread := range []bool{false, true} {
+		handler.cachedMessages = []CachedMessage{{ID: "OURS", Chat: chat, Sender: chat, Source: types.MessageSource{Chat: chat, IsFromMe: true}, Timestamp: time.Now(),
+			Message: waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, unread: unread}}
+		if (handler.lookup_editable_message(chat, "OURS") != nil) == unread {
+			t.Errorf("unread %v, to be edited %v", unread, !unread)
+		}
 	}
 }
