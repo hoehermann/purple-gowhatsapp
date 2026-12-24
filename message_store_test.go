@@ -1298,6 +1298,12 @@ func TestStoredTextUnreadable(t *testing.T) {
 			if _, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); m == nil || !proto.Equal(&m.Message, c.message) {
 				t.Errorf("not whole in the cache, replied to: %v", m)
 			}
+			// nor the store's, if of another chat
+			other, _ := types.ParseJID("120363000000000001@g.us")
+			handler.cachedMessages[0].Chat = other
+			if _, m, _ := handler.prepare_reply(other, "?reply KEPT так"); m != nil {
+				t.Errorf("one of another chat replied to: %v", m)
+			}
 			handler.cachedMessages = nil
 			// the log deleted: still there to be reacted to, but one that is all text is not quoted with none
 			if err := os.Remove(path); err != nil {
@@ -1314,15 +1320,30 @@ func TestStoredTextUnreadable(t *testing.T) {
 	}
 }
 
-// One of ours with its text in a log not to be read now: not offered for an edit of no text
-func TestUnreadNotEdited(t *testing.T) {
+// What of ours can be edited, from the menu or by ?edit: not one with its text in a log not to be
+// read now, nor one with none, nor an old one
+func TestEditRefusal(t *testing.T) {
 	chat, _ := types.ParseJID("120363000000000000@g.us")
 	handler, _ := test_store(t)
-	for _, unread := range []bool{false, true} {
-		handler.cachedMessages = []CachedMessage{{ID: "OURS", Chat: chat, Sender: chat, Source: types.MessageSource{Chat: chat, IsFromMe: true}, Timestamp: time.Now(),
-			Message: waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, unread: unread}}
-		if (handler.lookup_editable_message(chat, "OURS") != nil) == unread {
-			t.Errorf("unread %v, to be edited %v", unread, !unread)
+	picture := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	for name, c := range map[string]struct {
+		message *waE2E.Message
+		sent    time.Time
+		unread  bool
+		refused bool
+	}{
+		"picture": {picture, time.Now(), false, false},
+		"unread":  {picture, time.Now(), true, true},
+		"old":     {picture, time.Now().Add(-24 * time.Hour), false, true},
+		"sticker": {&waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}, time.Now(), false, true},
+	} {
+		handler.cachedMessages = []CachedMessage{{ID: "OURS", Chat: chat, Sender: chat, Source: types.MessageSource{Chat: chat, IsFromMe: true}, Timestamp: c.sent, unread: c.unread}}
+		proto.Merge(&handler.cachedMessages[0].Message, c.message)
+		if (handler.lookup_editable_message(chat, "OURS") == nil) != c.refused {
+			t.Errorf("%s: from the menu, refused %v", name, !c.refused)
+		}
+		if reason := edit_refusal(&handler.cachedMessages[0]); (reason != "") != c.refused {
+			t.Errorf("%s: %q", name, reason)
 		}
 	}
 }
