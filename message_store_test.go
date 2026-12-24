@@ -898,3 +898,62 @@ func TestClearedOldFileUnwritten(t *testing.T) {
 		t.Errorf("cleared chats still noted: %v %v", left, err)
 	}
 }
+
+// A chat cleared while the old cache file cannot be looked at (its directory not to be searched):
+// the chat noted as cleared all the same, for the file may be read in later
+func TestClearedOldFileUnseen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permissions not checked for root")
+	}
+	handler, store := test_store(t)
+	cleared, _ := types.ParseJID("120363000000000001@g.us")
+	dir := filepath.Join(t.TempDir(), "unseen")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "cache.json")
+	handler.cachedMessages = []CachedMessage{{ID: "CLEARED", Chat: cleared, Sender: cleared, Message: waE2E.Message{Conversation: proto.String("one")}}}
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	handler.message_db().old_file = file
+	if err := os.Chmod(dir, 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	handler.store_cleared(cleared)
+	os.Chmod(dir, 0700)
+	if noted, err := handler.cleared_since(); err != nil || len(noted) != 1 {
+		t.Errorf("cleared chats noted: %v %v", noted, err)
+	}
+	handler.open_message_store(store.db, file)
+	if handler.stored_message("CLEARED") != nil {
+		t.Errorf("CLEARED read in")
+	}
+}
+
+// The chat's messages forgotten and the chat noted as cleared at once: neither if the note fails
+func TestClearedAtOnce(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000001@g.us")
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file) // kept, empty: the clear noted
+	handler.message_db().old_file = file
+	handler.store_message(&waE2E.Message{Conversation: proto.String("one")}, "KEPT", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	if _, err := store.db.Exec(`CREATE TRIGGER failing BEFORE INSERT ON gowhatsapp_cleared BEGIN SELECT RAISE(ABORT, 'failing'); END`); err != nil {
+		t.Fatal(err)
+	}
+	handler.store_cleared(chat)
+	if handler.stored_message("KEPT") == nil {
+		t.Errorf("KEPT forgotten, the clear not noted")
+	}
+	if _, err := store.db.Exec(`DROP TRIGGER failing`); err != nil {
+		t.Fatal(err)
+	}
+	handler.store_cleared(chat)
+	if handler.stored_message("KEPT") != nil {
+		t.Errorf("KEPT not forgotten")
+	}
+	if noted, err := handler.cleared_since(); err != nil || len(noted) != 1 {
+		t.Errorf("cleared chats noted: %v %v", noted, err)
+	}
+}

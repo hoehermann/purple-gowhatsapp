@@ -543,8 +543,9 @@ func (handler *Handler) store_cleared(chats ...types.JID) {
 	if store == nil {
 		return
 	}
+	// kept unless known to be gone: one not to be looked at now may be read in later
 	_, err := os.Stat(store.old_file)
-	filed := store.old_file != "" && err == nil
+	filed := store.old_file != "" && !os.IsNotExist(err)
 	for _, chat := range chats {
 		if err := store.forget_chat(chat.ToNonAD().String(), filed); err != nil {
 			handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
