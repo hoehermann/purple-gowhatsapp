@@ -2017,35 +2017,42 @@ static gboolean load_earlier(gpointer data);
 static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *ours, time_t *when, time_t *start, char **start_ids) {
     GPtrArray *paths = list_logs(conv);
     GString *ids = g_string_new(NULL);
-    gboolean found = FALSE, past_start = FALSE, all_known = TRUE;
+    gboolean found = FALSE, all_known = TRUE;
+    // the minute and the second of the start, as a line of that time has them
+    char *minute = NULL, *second = NULL;
     *start = 0;
-    for (guint p = 0; p < paths->len && !(found && past_start); p++) {
+    // to the end: a file accepted later is logged late, with the time it was sent
+    for (guint p = 0; p < paths->len; p++) {
         const char *path = g_ptr_array_index(paths, p);
         GPtrArray *lines = read_log(path);
         if (lines == NULL) {
             // of that second too, for all that is known
             all_known = FALSE;
         }
-        for (guint i = 0; lines != NULL && i < lines->len && !(found && past_start); i++) {
+        for (guint i = 0; lines != NULL && i < lines->len; i++) {
             const char *line = g_ptr_array_index(lines, i);
             const char *marker = strstr(line, GOWHATSAPP_LOG_MARKER_START);
             const char *end = marker != NULL ? strstr(marker, GOWHATSAPP_LOG_MARKER_END) : NULL;
             // a message's line, its time in its header: not a notice's, which starts with its time
             const char *line_time = strstr(line, LOG_TIME_START);
-            if (!past_start && line_time != NULL && line_time != line) {
-                time_t at = gowhatsapp_logged_time(path, line);
+            if (line_time != NULL && line_time != line) {
                 if (*start == 0) {
-                    *start = at;
+                    *start = gowhatsapp_logged_time(path, line);
+                    struct tm *tm = localtime(start);
+                    minute = g_strdup(purple_utf8_strftime("%M", tm));
+                    second = g_strdup(purple_utf8_strftime("%S", tm));
                 }
-                if (at > *start) {
-                    past_start = TRUE;
+                // the time read only where it can be that one, there being many lines
+                const char *time_end = strstr(line_time, LOG_TIME_END);
+                gssize length = time_end != NULL ? time_end - line_time : -1;
+                if (g_strstr_len(line_time, length, minute) == NULL || g_strstr_len(line_time, length, second) == NULL || gowhatsapp_logged_time(path, line) != *start) {
+                    // of another time
                 } else if (end == NULL) {
                     all_known = FALSE;
                 } else {
-                    marker += strlen(GOWHATSAPP_LOG_MARKER_START);
-                    g_string_append_len(ids, marker, end - marker);
+                    const char *logged = marker + strlen(GOWHATSAPP_LOG_MARKER_START);
+                    g_string_append_len(ids, logged, end - logged);
                     g_string_append_c(ids, ' ');
-                    marker -= strlen(GOWHATSAPP_LOG_MARKER_START);
                 }
             }
             if (end == NULL || found) {
@@ -2064,6 +2071,8 @@ static gboolean oldest_logged(PurpleConversation *conv, char **id, gboolean *our
         }
     }
     g_ptr_array_free(paths, TRUE);
+    g_free(minute);
+    g_free(second);
     *start_ids = g_string_free(ids, !all_known);
     return found;
 }
@@ -2122,6 +2131,11 @@ static void ask_phone(PurpleConversation *conv, history_state *state) {
     oldest_logged(conv, &id, &ours, &when, &start, &start_ids);
     purple_debug_info(GOWHATSAPP_NAME, "Asking the phone for %d messages of %s before %s.\n", count, purple_conversation_get_name(conv), id != NULL ? id : "the newest it knows");
     state->phone_token = gowhatsapp_go_request_history_before(account, (char *)purple_conversation_get_name(conv), id != NULL ? id : "", ours, (long)when, (long)start, start_ids, count);
+    if (state->phone_token == 0) {
+        // not asked at all: nothing will come, asked again as scrolled to the top again
+        state->awaiting_phone = 0;
+        state->asked_phone = FALSE;
+    }
     g_free(start_ids);
     g_free(id);
 }
@@ -2168,6 +2182,14 @@ static time_t phone_log_time(PurpleLogType type, const char *name, PurpleAccount
     g_list_foreach(logs, (GFunc)purple_log_free, NULL);
     g_list_free(logs);
     return starts;
+}
+
+/*
+ * The time of an answer's line, always with its date: libpurple leaves that out of a message of the
+ * last minutes, and the log may be said to begin on an earlier day (see phone_log_time)
+ */
+static char *phone_line_time(PurpleLog *log, time_t when, gboolean show_date, gpointer data) {
+    return log == data ? g_strdup(purple_date_format_long(localtime(&when))) : NULL;
 }
 
 // the file a log is written to, NULL if none could be opened
@@ -2226,7 +2248,10 @@ void gowhatsapp_pidgin_history_logged(gowhatsapp_message_t *gwamsg) {
                 from = username;
             }
         }
+        static int handle; // for the signal, connected for this line only
+        purple_signal_connect(purple_log_get_handle(), "log-timestamp", &handle, PURPLE_CALLBACK(phone_line_time), answer->log);
         purple_log_write(answer->log, gwamsg->isOutgoing ? PURPLE_MESSAGE_SEND : PURPLE_MESSAGE_RECV, from, gwamsg->timestamp, html);
+        purple_signals_disconnect_by_handle(&handle);
         const char *path = NULL;
         long end = gowhatsapp_log_place(answer->log, &path);
         if (end > 0) {

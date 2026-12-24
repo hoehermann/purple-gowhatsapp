@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -104,13 +105,15 @@ func TestHistoryOrder(t *testing.T) {
 func TestHistoryNotLogged(t *testing.T) {
 	start := time.Unix(1700000000, 0)
 	for name, test := range map[string]struct {
-		start_ids map[types.MessageID]bool
+		start_ids string
+		sure      bool
 		kept      string
 	}{
-		"known":     {map[types.MessageID]bool{"C": true}, "AB"},
-		"not known": {nil, "A"},
+		"known":     {" C ", true, "AB"},
+		"another":   {" BC CB ", true, "ABC"}, // a part of an ID is not it
+		"not known": {" C ", false, "A"},
 	} {
-		past := history_past_logs{logs_start: start, start_ids: test.start_ids}
+		past := history_past_logs{logs_start: start, start_ids: test.start_ids, start_sure: test.sure}
 		got := ""
 		for _, entry := range past.not_logged([]historyEntry{
 			{id: "A", timestamp: start.Add(-time.Second)}, {id: "B", timestamp: start}, {id: "C", timestamp: start}, {id: "D", timestamp: start.Add(time.Second)}}) {
@@ -141,5 +144,70 @@ func TestHistoryOpenCleared(t *testing.T) {
 	}
 	if history_open_cleared([]string{number, lid}) {
 		t.Error("dropped again, not asked about")
+	}
+}
+
+// A request that failed is taken off, one made since is not
+func TestHistoryRequestFailed(t *testing.T) {
+	past := history_past_logs{token: 7, start_ids: " A ", start_sure: true}
+	history_to_log.Store("test\tfailed", past)
+	defer history_to_log.Delete("test\tfailed")
+	value, _ := history_to_log.Load("test\tfailed")
+	past.token = 8
+	if history_to_log.CompareAndDelete("test\tfailed", past) {
+		t.Error("another request taken off")
+	}
+	if !history_to_log.CompareAndDelete("test\tfailed", value) {
+		t.Error("the request not taken off")
+	}
+}
+
+// Edits are told by their own time, however the message is wrapped; a message sent has the time sent
+func TestEditWritten(t *testing.T) {
+	sent := time.Unix(1700000000, 0)
+	edit := func(ms int64) *waE2E.Message {
+		return &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), Key: &waCommon.MessageKey{ID: proto.String("A")},
+			TimestampMS: proto.Int64(ms), EditedMessage: &waE2E.Message{Conversation: proto.String("new")}}}
+	}
+	for name, test := range map[string]struct {
+		message *waE2E.Message
+		written time.Time
+		edited  bool
+	}{
+		"sent":      {&waE2E.Message{Conversation: proto.String("text")}, sent, false},
+		"none":      {nil, sent, false},
+		"edit":      {edit(1700000005123), time.UnixMilli(1700000005123), true},
+		"no time":   {edit(0), sent, true},
+		"ephemeral": {&waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: edit(1700000005123)}}, time.UnixMilli(1700000005123), true},
+		"wrapped":   {&waE2E.Message{EditedMessage: &waE2E.FutureProofMessage{Message: edit(1700000005123)}}, time.UnixMilli(1700000005123), true},
+	} {
+		if written, edited := edit_written(test.message, sent); !written.Equal(test.written) || edited != test.edited {
+			t.Errorf("%s: %v, %v", name, written, edited)
+		}
+	}
+}
+
+// Where a message is logged anew is kept only if its line is there: else where it was stays
+func TestLoggedAnew(t *testing.T) {
+	handler, store := test_store(t)
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	line := `<span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> привіт<!--gowhatsapp-message ID-->`
+	old, ends := test_log(t, line)
+	handler.store_message(&waE2E.Message{Conversation: proto.String("привіт")}, "ID", chat, chat, types.MessageSource{Chat: chat}, time.Now())
+	handler.store_logged("ID", old, ends[0], false)
+	where := func() string {
+		var path string
+		store.db.QueryRow(`SELECT log_path FROM gowhatsapp_messages WHERE account = $1 AND message_id = 'ID'`, store.owner).Scan(&path)
+		return path
+	}
+	cut, _ := test_log(t, `<span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> при`)
+	handler.store_logged("ID", cut, ends[0], false)
+	if where() != old {
+		t.Errorf("taken to be in a log without its line")
+	}
+	anew, ends := test_log(t, line)
+	handler.store_logged("ID", anew, ends[0], false)
+	if where() != anew {
+		t.Errorf("not taken to be in the log it is in")
 	}
 }

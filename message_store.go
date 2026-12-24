@@ -808,10 +808,10 @@ func (handler *Handler) store_logged(id types.MessageID, path string, end int64,
 	if edit {
 		edit_flag = 1
 	}
-	var chat, parts string
+	var chat, parts, log_path string
 	var log_edit int
-	err := store.db.QueryRow(`SELECT chat, parts, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
-		store.owner, id).Scan(&chat, &parts, &log_edit)
+	err := store.db.QueryRow(`SELECT chat, parts, log_path, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &parts, &log_path, &log_edit)
 	switch {
 	case err == sql.ErrNoRows:
 		_, err = store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, log_path, log_end, log_edit) VALUES ($1, $2, $3, $4, $5)
@@ -820,6 +820,12 @@ func (handler *Handler) store_logged(id types.MessageID, path string, end int64,
 	case err == nil:
 		if !edit && log_edit != 0 {
 			return
+		}
+		if !edit && log_path != "" {
+			// logged anew, as the phone told it again: the text may be nowhere but where it was
+			if _, found := read_logged(path, end, false, id); !found {
+				return
+			}
 		}
 		if edit && chat != "" {
 			if text, ok := kept_text(parts); !ok || logged_text(path, end, true, id) != text {

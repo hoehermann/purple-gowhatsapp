@@ -45,7 +45,10 @@ long gowhatsapp_log_place(PurpleLog *log, const char **path) {
         return 0;
     }
     PurpleLogCommonLoggerData *data = log->logger_data;
-    fflush(data->file);
+    if (fflush(data->file) != 0 || ferror(data->file)) {
+        // not written, or not all of it
+        return 0;
+    }
     long end = ftell(data->file);
     return end > 0 ? end : 0;
 }
