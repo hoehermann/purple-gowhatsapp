@@ -188,7 +188,11 @@ static guint count_parts(GtkTextBuffer *buffer, const char *id) {
     return parts;
 }
 
-// One more part of the message, from where it starts, by where its text starts, to where it ends
+/*
+ * One more part of the message, from where it starts, by where its text starts, to where it ends.
+ * Its text struck out, if the message was already: a part come after the deletion (the caption of
+ * a file accepted since), or read from the logs again.
+ */
 static void add_part(GtkTextBuffer *buffer, const char *id, const GtkTextIter *from, const GtkTextIter *body, const GtkTextIter *to) {
     guint part = count_parts(buffer, id);
     char *key = g_strconcat(MARK_PART_START, id, NULL);
@@ -204,6 +208,11 @@ static void add_part(GtkTextBuffer *buffer, const char *id, const GtkTextIter *f
     g_free(start);
     g_free(text);
     g_free(end);
+    char *struck_key = g_strconcat(STRUCK_KEY, id, NULL);
+    if (g_object_get_data(G_OBJECT(buffer), struck_key) != NULL && p_gtk_text_iter_compare(body, to) < 0) {
+        p_gtk_text_buffer_apply_tag_by_name(buffer, "STRIKE", body, to);
+    }
+    g_free(struck_key);
 }
 
 static void set_mark(GtkTextBuffer *buffer, const char *kind, const char *id, const GtkTextIter *where) {
@@ -1645,12 +1654,6 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
         p_gtk_text_buffer_get_iter_at_mark(buffer, &from, part_start);
         p_gtk_text_buffer_get_iter_at_mark(buffer, &text_start, part_body);
         add_part(buffer, id, &from, &text_start, &where);
-        // a part of a message struck out already, read from the logs after it (as they are scrolled up)
-        char *struck_key = g_strconcat(STRUCK_KEY, id, NULL);
-        if (later_part && g_object_get_data(G_OBJECT(buffer), struck_key) != NULL && p_gtk_text_iter_compare(&text_start, &where) < 0) {
-            p_gtk_text_buffer_apply_tag_by_name(buffer, "STRIKE", &text_start, &where);
-        }
-        g_free(struck_key);
         p_gtk_text_buffer_delete_mark(buffer, part_start);
         p_gtk_text_buffer_delete_mark(buffer, part_body);
     } else {
