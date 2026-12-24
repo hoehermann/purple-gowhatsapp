@@ -25,6 +25,7 @@ type CachedMessage struct {
 	seq       int64 // its place in the order the messages came in (see message_store.go)
 	pending   bool  // one of the old cache file not read into the store yet: looked up by a word as one kept
 	unsure    bool  // one of the old cache file, not known whether deleted or edited since (see settled)
+	unread    bool  // its text not here, for the log which has it could not be read: not to be quoted, nor edited
 }
 
 /*

@@ -116,6 +116,19 @@ func (handler *Handler) lookup_own_message_by_substring(chat types.JID, needle s
 	})
 }
 
+// why a message of ours cannot be edited, "" if it can
+func edit_refusal(cached_message *CachedMessage) string {
+	switch {
+	case time.Since(cached_message.Timestamp) > whatsmeow.EditWindow:
+		return fmt.Sprintf("a message can be edited only within %v of being sent.", whatsmeow.EditWindow)
+	case cached_message.unread:
+		return "its text is in a log of Pidgin which cannot be read now."
+	case !has_message_text(&cached_message.Message):
+		return "the message has neither a text nor a caption."
+	}
+	return ""
+}
+
 /*
  * The message of ours in the chat with this ID, if it can still be edited:
  * if it has a text or caption, and was sent no longer ago than WhatsApp allows.
@@ -125,7 +138,7 @@ func (handler *Handler) lookup_editable_message(chat types.JID, id string) *Cach
 	if cached_message == nil || !cached_message.Source.IsFromMe || cached_message.Chat.ToNonAD() != chat.ToNonAD() {
 		return nil
 	}
-	if time.Since(cached_message.Timestamp) > whatsmeow.EditWindow || !has_message_text(&cached_message.Message) {
+	if edit_refusal(cached_message) != "" {
 		return nil
 	}
 	return cached_message
@@ -155,8 +168,8 @@ func (handler *Handler) send_edit(recipient types.JID, isGroup bool, reference s
 	if cached_message == nil {
 		return fail("no message of ours found in the cache.")
 	}
-	if time.Since(cached_message.Timestamp) > whatsmeow.EditWindow {
-		return fail(fmt.Sprintf("a message can be edited only within %v of being sent.", whatsmeow.EditWindow))
+	if reason := edit_refusal(cached_message); reason != "" {
+		return fail(reason)
 	}
 	// the message as sent, but for the text: a reply's quote and a picture stay; a medium's file
 	// name, which the cache keeps as its text, is no part of it
