@@ -372,9 +372,9 @@ func (handler *Handler) history_entries_from_cache(chat types.JID, seen map[stri
 		if seen[cached.ID] || cached.Timestamp.Before(notBefore) {
 			continue
 		}
-		// nor one not known whether deleted since, or its text edited
+		// nor one not known whether deleted since, or its text edited, or not to be read now
 		message := handler.settled(cached)
-		if message == nil {
+		if message == nil || message.unread {
 			continue
 		}
 		text := history_text(&message.Message)
