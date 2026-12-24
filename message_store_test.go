@@ -851,3 +851,50 @@ func TestDescribedInItsChat(t *testing.T) {
 		t.Errorf("in another chat: %s", got)
 	}
 }
+
+// A chat cleared while the old cache file is kept, the file not to be rewritten: the chat noted as
+// cleared keeps its messages from being read in; the note gone once the file is read in whole
+func TestClearedOldFileUnwritten(t *testing.T) {
+	handler, store := test_store(t)
+	cleared, _ := types.ParseJID("120363000000000001@g.us")
+	other, _ := types.ParseJID("120363000000000002@g.us")
+	sent := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.cachedMessages = []CachedMessage{
+		{ID: "CLEARED_FAILED", Chat: cleared, Sender: cleared, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("one")}},
+		{ID: "OTHER_FAILED", Chat: other, Sender: other, Timestamp: sent, Message: waE2E.Message{Conversation: proto.String("two")}},
+	}
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	if _, err := store.db.Exec(`CREATE TRIGGER failing BEFORE INSERT ON gowhatsapp_messages WHEN NEW.message_id LIKE '%_FAILED' BEGIN SELECT RAISE(ABORT, 'failing'); END`); err != nil {
+		t.Fatal(err)
+	}
+	handler.open_message_store(store.db, file)
+	// where the new file would be written, a directory: the rewriting fails
+	if err := os.Mkdir(file+".new", 0700); err != nil {
+		t.Fatal(err)
+	}
+	handler.store_cleared(cleared)
+	if err := handler.message_db().unfile([]types.JID{cleared}); err == nil {
+		t.Fatal("the file rewritten")
+	}
+	if _, err := store.db.Exec(`DROP TRIGGER failing`); err != nil {
+		t.Fatal(err)
+	}
+	handler.cachedMessages = nil
+	handler.open_message_store(store.db, file)
+	for id, want := range map[string]bool{"CLEARED_FAILED": false, "OTHER_FAILED": true} {
+		if got := handler.stored_message(id) != nil; got != want {
+			t.Errorf("%s kept: %v", id, got)
+		}
+	}
+	if handler.lookup_cached_message_by_id("CLEARED_FAILED") != nil {
+		t.Errorf("CLEARED_FAILED in the cache")
+	}
+	if _, err := os.Stat(file + ".imported"); err != nil {
+		t.Errorf("the file not read in whole: %v", err)
+	}
+	if left, err := handler.cleared_since(); err != nil || len(left) != 0 {
+		t.Errorf("cleared chats still noted: %v %v", left, err)
+	}
+}

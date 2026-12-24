@@ -43,6 +43,12 @@ import (
  *
  * The messages since the account came on are kept in memory too (the message cache), with their
  * text, as before; one not there is read from here.
+ *
+ * While the cache an earlier version wrote to a file is kept, not read in whole yet, the chats
+ * cleared or deleted meanwhile are noted, its messages of them not read in, the file rewritten
+ * without them notwithstanding (see store_cleared):
+ *
+ *   gowhatsapp_cleared(account, chat)
  */
 const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 	account    TEXT NOT NULL,
@@ -60,10 +66,17 @@ const messages_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_messages (
 	PRIMARY KEY (account, message_id)
 )`
 
+const cleared_schema = `CREATE TABLE IF NOT EXISTS gowhatsapp_cleared (
+	account TEXT NOT NULL,
+	chat    TEXT NOT NULL,
+	PRIMARY KEY (account, chat)
+)`
+
 type message_db struct {
 	db       *sql.DB
 	owner    string
-	old_file string // the cache an earlier version wrote, kept till read in whole (see open_message_store)
+	old_file string     // the cache an earlier version wrote, kept till read in whole (see open_message_store)
+	file     sync.Mutex // its rewriting, by one chat's clearing at a time (see unfile)
 	floor    sync.Mutex
 	known    bool // whether the order goes on from the latest kept yet (see store_message)
 }
@@ -84,13 +97,15 @@ func (handler *Handler) message_db() *message_db {
  * earlier version wrote to a file whole, as the account went offline, is read in once, and renamed.
  */
 func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
-	if _, err := db.Exec(messages_schema); err != nil {
-		handler.log.Errorf("Failed to make the table of messages: %v", err)
-		// nor is a database bound before, as one the account used to log in with, used any more
-		message_dbs.Lock()
-		delete(message_dbs.stores, handler.account)
-		message_dbs.Unlock()
-		return
+	for _, schema := range []string{messages_schema, cleared_schema} {
+		if _, err := db.Exec(schema); err != nil {
+			handler.log.Errorf("Failed to make the table of messages: %v", err)
+			// nor is a database bound before, as one the account used to log in with, used any more
+			message_dbs.Lock()
+			delete(message_dbs.stores, handler.account)
+			message_dbs.Unlock()
+			return
+		}
 	}
 	// a table made before its rows had their order: given it, 0 for those in it
 	if rows, err := db.Query(`SELECT seq FROM gowhatsapp_messages WHERE 1 = 0`); err == nil {
@@ -121,11 +136,22 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 		// those found by a word among the messages kept, as many as the cache holds (see
 		// stored_in_chat), else in the cache, in the order of the file, as before
 		by_word := stored_lookup_limit(handler) > 0
+		// the chats cleared since an earlier try: not known, none of the file's messages read in
+		cleared, err := handler.cleared_since()
+		if err != nil {
+			handler.log.Errorf("Failed to look up the chats cleared since %s was read: %v; it is kept for another try.", old_file, err)
+			handler.cachedMessages = nil
+			return
+		}
 		dropped := []int{}
 		for i := range handler.cachedMessages {
 			cached := &handler.cachedMessages[i]
 			// in the order of the file, the same on each try, before those that came since
 			seq := int64(i + 1)
+			if slices.Contains(cleared, cached.Chat.ToNonAD()) {
+				dropped = append(dropped, i)
+				continue
+			}
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
 			stored, err := handler.stored_since(cached.ID)
 			switch {
@@ -182,6 +208,10 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 			handler.log.Errorf("Failed to rename %s once read: %v", old_file, err)
 		} else {
 			handler.log.Infof("Read %d cached messages from %s into the database.", read, old_file)
+			// nor noted any more which chats were cleared since
+			if _, err := store.db.Exec(`DELETE FROM gowhatsapp_cleared WHERE account = $1`, store.owner); err != nil {
+				handler.log.Errorf("Failed to forget the chats cleared since %s was read: %v", old_file, err)
+			}
 		}
 	}
 }
@@ -509,17 +539,66 @@ func (handler *Handler) stored_deletion(id types.MessageID) int {
 
 // a chat cleared or deleted, by each address it is known by: its messages are gone
 func (handler *Handler) store_cleared(chats ...types.JID) {
-	if store := handler.message_db(); store != nil {
-		for _, chat := range chats {
-			if _, err := store.db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat.ToNonAD().String()); err != nil {
-				handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
-			}
+	store := handler.message_db()
+	if store == nil {
+		return
+	}
+	_, err := os.Stat(store.old_file)
+	filed := store.old_file != "" && err == nil
+	for _, chat := range chats {
+		if err := store.forget_chat(chat.ToNonAD().String(), filed); err != nil {
+			handler.log.Errorf("Failed to forget the messages of %s: %v", chat, err)
 		}
-		// nor read in again from the old cache file, kept for another try
+	}
+	// nor read in again from the old cache file, kept for another try: noted as cleared, which
+	// the file's rewriting failing notwithstanding keeps them out, and taken out of it
+	if filed {
 		if err := store.unfile(chats); err != nil {
 			handler.log.Errorf("Failed to take the messages of %v out of %s: %v", chats, store.old_file, err)
 		}
 	}
+}
+
+// a chat's messages forgotten; with the old cache file kept, the chat noted as cleared, at once
+func (store *message_db) forget_chat(chat string, filed bool) error {
+	tx, err := store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1 AND chat = $2`, store.owner, chat); err != nil {
+		return err
+	}
+	if filed {
+		if _, err := tx.Exec(`INSERT INTO gowhatsapp_cleared (account, chat) VALUES ($1, $2) ON CONFLICT (account, chat) DO NOTHING`, store.owner, chat); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// the chats cleared while the old cache file was kept
+func (handler *Handler) cleared_since() ([]types.JID, error) {
+	store := handler.message_db()
+	if store == nil {
+		return nil, nil
+	}
+	rows, err := store.db.Query(`SELECT chat FROM gowhatsapp_cleared WHERE account = $1`, store.owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cleared := []types.JID{}
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, err
+		}
+		if jid, err := types.ParseJID(chat); err == nil {
+			cleared = append(cleared, jid.ToNonAD())
+		}
+	}
+	return cleared, rows.Err()
 }
 
 // the old cache file, kept for another try, without the messages of the chats cleared
@@ -527,6 +606,8 @@ func (store *message_db) unfile(chats []types.JID) error {
 	if store.old_file == "" {
 		return nil
 	}
+	store.file.Lock()
+	defer store.file.Unlock()
 	data, err := os.ReadFile(store.old_file)
 	if os.IsNotExist(err) {
 		return nil
