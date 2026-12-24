@@ -10,6 +10,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -312,8 +314,9 @@ func (handler *Handler) take_logged_edit(cached *CachedMessage) error {
 /*
  * A message of the cache, to be acted on. One of the old cache file which the store could not be
  * asked about as the file was read may have been deleted or edited since the file was written: the
- * store is asked again. None while that is still not known, or an edit's text not to be read, or
- * if deleted; the store's copy, if to be read, else the file's.
+ * store is asked again. None while that is still not known, or the text, an edit's say, not to be
+ * read now, or if deleted; the store's copy, unless damaged, else the file's, as edited since by a
+ * notice in the log.
  */
 func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	if !cached.unsure {
@@ -326,14 +329,20 @@ func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	if err != nil || deleted {
 		return nil
 	}
-	if !stored {
-		if handler.take_logged_edit(cached) != nil {
+	if stored {
+		fresh, err := handler.stored_copy(cached.ID)
+		if err == nil {
+			return fresh
+		} else if !errors.Is(err, err_damaged) {
 			return nil
 		}
+	}
+	if handler.take_logged_edit(cached) != nil {
+		return nil
+	}
+	if !stored {
 		// known now: what comes after is made in the cache too
 		cached.unsure = false
-	} else if fresh, err := handler.stored_copy(cached.ID); err == nil {
-		return fresh
 	}
 	return cached
 }
@@ -565,12 +574,12 @@ func (handler *Handler) store_deletion(id types.MessageID, how int) {
 }
 
 /*
- * Whether the store can be asked about messages, the account logged in: the conversation is not
- * filled from the logs further while not, as what was deleted would not be known.
+ * Whether the store can be asked about messages, the account logged in and its database open: the
+ * conversation is not filled from the logs further while not, as what was deleted would not be known.
  */
 //export gowhatsapp_go_store_ready
 func gowhatsapp_go_store_ready(account *PurpleAccount) C.int {
-	if _, ok := handlers[account]; ok {
+	if handler, ok := handlers[account]; ok && handler.message_db() != nil {
 		return 1
 	}
 	return 0
@@ -944,7 +953,11 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 	return cached
 }
 
-// the same; nil and no error if not kept, or deleted, an error if it could not be read
+// a row whose message is not to be had from it, ever
+var err_damaged = errors.New("damaged")
+
+// the same; nil and no error if not kept, or deleted; an error if it could not be read, with the
+// message if only its text could not, the log not to be read now
 func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	store := handler.message_db()
 	if store == nil || id == "" {
@@ -964,11 +977,11 @@ func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	}
 	data, err := base64.StdEncoding.DecodeString(parts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", err_damaged, err)
 	}
 	cached := &CachedMessage{ID: id, Timestamp: time.Unix(sent, 0), seq: seq}
 	if err := proto.Unmarshal(data, &cached.Message); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", err_damaged, err)
 	}
 	cached.Chat, _ = types.ParseJID(chat)
 	cached.Sender, _ = types.ParseJID(sender)
@@ -976,7 +989,11 @@ func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	// its text as kept (newer than a notice logged of an older edit), else (dropped, the log
 	// having it) from the log; an edit's from its notice
 	if log_path != "" && message_text(&cached.Message) == "" {
-		if text, ok := read_logged(log_path, log_end, log_edit != 0, id); ok && text != "" {
+		text, _, err := read_log_line(log_path, log_end, log_edit != 0, id)
+		if err != nil {
+			return cached, err
+		}
+		if text != "" {
 			with_text(&cached.Message, text)
 		}
 	}

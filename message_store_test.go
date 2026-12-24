@@ -1014,6 +1014,13 @@ func TestUnreadSettled(t *testing.T) {
 			"none":    {`DELETE FROM gowhatsapp_messages`, nil, "стара вишня"},
 			"edited":  {`UPDATE gowhatsapp_messages SET deleted = 0, parts = $1`, []any{base64.StdEncoding.EncodeToString(data)}, "нова вишня"},
 			"logged":  {`UPDATE gowhatsapp_messages SET deleted = 0, chat = '', log_path = $1, log_end = $2, log_edit = 1`, []any{path, ends[0]}, "нова вишня"},
+			// there, but not to be read now: a time that is no number
+			"failing": {`UPDATE gowhatsapp_messages SET deleted = 0, sent = 'x'`, nil, ""},
+			// nor its text, kept in a log which is no file
+			"no log": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '', log_path = $1, log_end = 10`, []any{t.TempDir()}, ""},
+			// never to be read: the file's text, or that of an edit the log has
+			"damaged":        {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!'`, nil, "стара вишня"},
+			"damaged logged": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!', log_path = $1, log_end = $2, log_edit = 1`, []any{path, ends[0]}, "нова вишня"},
 		} {
 			t.Run(fmt.Sprint(name, " ", limit), func(t *testing.T) {
 				handler, store := test_store(t)
@@ -1042,6 +1049,17 @@ func TestUnreadSettled(t *testing.T) {
 					if got != state.want {
 						t.Errorf("by %s: %q, not %q", how, got, state.want)
 					}
+				}
+				// one the store has whole, whatever was found, is asked about again: deleted since, not
+				// found; one it has not is settled, deleted from the cache as from the store
+				if name == "none" || name == "logged" {
+					return
+				}
+				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET deleted = 1`); err != nil {
+					t.Fatal(err)
+				}
+				if handler.lookup_cached_message_by_id("UNREAD") != nil || handler.lookup_cached_message_by_substring(chat, "вишня") != nil {
+					t.Errorf("found, deleted since")
 				}
 			})
 		}
@@ -1164,11 +1182,47 @@ func TestImportLoggedEditUnreadable(t *testing.T) {
 	}
 }
 
-// The store of an account logged out not kept
+// The store of an account logged out not kept, and none asked about messages while not open
 func TestStoreClosed(t *testing.T) {
 	handler, _ := test_store(t)
+	if gowhatsapp_go_store_ready(handler.account) != 0 {
+		t.Errorf("ready before logged in")
+	}
+	handlers[handler.account] = handler
+	defer delete(handlers, handler.account)
+	if gowhatsapp_go_store_ready(handler.account) == 0 {
+		t.Errorf("not ready, though open")
+	}
 	handler.close_message_store()
 	if handler.message_db() != nil {
 		t.Errorf("the store kept")
+	}
+	// logged in, but its database not to be used: the same
+	if gowhatsapp_go_store_ready(handler.account) != 0 {
+		t.Errorf("ready with no store")
+	}
+}
+
+// One read in whole by an earlier try, its text in a log not to be read now: not put in the cache
+// without the text, but tried again with the file
+func TestImportTextUnreadable(t *testing.T) {
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	handler, store := test_store(t)
+	saved := stored_lookup_limit
+	defer func() { stored_lookup_limit = saved }()
+	stored_lookup_limit = func(*Handler) int { return 0 }
+	handler.cachedMessages = []CachedMessage{{ID: "KEPT", Chat: chat, Sender: chat, Message: waE2E.Message{Conversation: proto.String("слива")}}}
+	file := filepath.Join(t.TempDir(), "cache.json")
+	handler.SaveCachedMessages(file)
+	handler.cachedMessages = nil
+	if _, err := store.db.Exec(`INSERT INTO gowhatsapp_messages (account, message_id, chat, log_path, log_end) VALUES ($1, 'KEPT', $2, $3, 10)`, store.owner, chat.String(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	handler.open_message_store(store.db, file)
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file not kept for another try: %v", err)
+	}
+	if len(handler.cachedMessages) != 1 || message_text(&handler.cachedMessages[0].Message) != "слива" {
+		t.Errorf("in the cache: %v", handler.cachedMessages)
 	}
 }
