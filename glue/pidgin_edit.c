@@ -111,9 +111,22 @@ void gowhatsapp_pidgin_log_only(gboolean log_only) {
 // libpurple's echo of an IM sent is written after the sending returns: the ID goes with the next message written only
 static gboolean echo_pending = FALSE;
 
+// no echo came (not to be shown, or held back by another plug-in): the ID is not the next message's
+static gboolean echo_over(gpointer data) {
+    if (echo_pending) {
+        echo_pending = FALSE;
+        gowhatsapp_pidgin_writing_message(NULL);
+    }
+    return FALSE;
+}
+
 void gowhatsapp_pidgin_echo_message(const char *id) {
     gowhatsapp_pidgin_writing_message(id);
     echo_pending = writing_id != NULL;
+    if (echo_pending) {
+        // the echo is written at once, before anything else is
+        g_timeout_add(0, echo_over, NULL);
+    }
 }
 
 /*
