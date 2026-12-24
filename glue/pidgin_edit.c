@@ -890,6 +890,31 @@ static void edit_chosen(GtkWidget *item, gpointer data) {
     }
 }
 
+/*
+ * Where a part of a message ends, FALSE if trimmed away. The one with the message's text ends where
+ * the message does: that text written anew, as by an edit, has only the message's own end moved.
+ */
+static gboolean get_part_end(GtkTextBuffer *buffer, guint part, const char *id, GtkTextIter *end) {
+    GtkTextMark *end_mark = get_part_mark(buffer, MARK_PART_END, part, id);
+    if (end_mark == NULL) {
+        return FALSE;
+    }
+    p_gtk_text_buffer_get_iter_at_mark(buffer, end, end_mark);
+    GtkTextMark *part_body = get_part_mark(buffer, MARK_PART_BODY, part, id);
+    GtkTextMark *body = get_mark(buffer, MARK_BODY, id);
+    GtkTextMark *message_end = get_mark(buffer, MARK_END, id);
+    if (part_body != NULL && body != NULL && message_end != NULL) {
+        GtkTextIter part_text, text, last;
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &part_text, part_body);
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &text, body);
+        p_gtk_text_buffer_get_iter_at_mark(buffer, &last, message_end);
+        if (p_gtk_text_iter_compare(&part_text, &text) == 0 && p_gtk_text_iter_compare(end, &last) < 0) {
+            *end = last;
+        }
+    }
+    return TRUE;
+}
+
 // The ID of the message written where the iter is, if any
 static char *find_message_at(GtkTextBuffer *buffer, const GtkTextIter *where) {
     GtkTextIter iter = *where;
@@ -902,14 +927,8 @@ static char *find_message_at(GtkTextBuffer *buffer, const GtkTextIter *where) {
                 // within that part only: another message may stand between it and the next
                 const char *rest = name + strlen(MARK_PART_START);
                 const char *dash = strchr(rest, '-');
-                char *end_name = dash != NULL ? g_strconcat(MARK_PART_END, rest, NULL) : NULL;
-                GtkTextMark *end_mark = end_name != NULL ? p_gtk_text_buffer_get_mark(buffer, end_name) : NULL;
-                g_free(end_name);
                 GtkTextIter end;
-                if (end_mark != NULL) {
-                    p_gtk_text_buffer_get_iter_at_mark(buffer, &end, end_mark);
-                }
-                char *found = end_mark != NULL && p_gtk_text_iter_compare(where, &end) < 0 ? g_strdup(dash + 1) : NULL;
+                char *found = dash != NULL && get_part_end(buffer, atoi(rest), dash + 1, &end) && p_gtk_text_iter_compare(where, &end) < 0 ? g_strdup(dash + 1) : NULL;
                 g_slist_free(marks);
                 return found;
             }
