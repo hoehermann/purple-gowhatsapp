@@ -1276,6 +1276,20 @@ func TestStoredTextUnreadable(t *testing.T) {
 			} else if !proto.Equal(&m.Message, c.message) {
 				t.Errorf("found: %v, not %v", &m.Message, c.message)
 			}
+			if _, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); m == nil {
+				t.Errorf("not replied to")
+			}
+			// the log deleted: still there to be reacted to, but one that is all text is not quoted with none
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if handler.lookup_cached_message_by_id("KEPT") == nil {
+				t.Errorf("not found, its log deleted")
+			}
+			all_text := name == "plain" || name == "extended"
+			if is_reply, m, _ := handler.prepare_reply(chat, "?reply KEPT так"); !is_reply || (m == nil) != all_text {
+				t.Errorf("its log deleted, replied to: %v", m != nil)
+			}
 		})
 	}
 }

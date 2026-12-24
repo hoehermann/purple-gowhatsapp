@@ -402,11 +402,16 @@ func plain_text(message *waE2E.Message) bool {
 	return plain
 }
 
+// whether a message is all text, and that gone: dropped, the log having it, and the log deleted since
+func text_lost(message *waE2E.Message) bool {
+	return !text_present(message) && (message.ExtendedTextMessage != nil || plain_text(message))
+}
+
 // whether a message kept may have had its text dropped, the log having it: a medium with no caption
 // may have had none
 func text_dropped(message *waE2E.Message) bool {
-	return !text_present(message) && (message.ExtendedTextMessage != nil || message.ImageMessage != nil ||
-		message.VideoMessage != nil || message.DocumentMessage != nil || plain_text(message))
+	return text_lost(message) || !text_present(message) && (message.ImageMessage != nil ||
+		message.VideoMessage != nil || message.DocumentMessage != nil)
 }
 
 /*
