@@ -1003,21 +1003,22 @@ func TestUnreadSettled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const no_result = "(none)" // not one found with no text
 	for _, limit := range []int{10, 0} {
 		for name, state := range map[string]struct {
 			mend string
 			args []any
-			want string // the text found, "" if none
+			want string // the text found, or no_result
 		}{
-			"deleted": {`UPDATE gowhatsapp_messages SET deleted = 1`, nil, ""},
-			"for me":  {`UPDATE gowhatsapp_messages SET deleted = 2, chat = ''`, nil, ""},
+			"deleted": {`UPDATE gowhatsapp_messages SET deleted = 1`, nil, no_result},
+			"for me":  {`UPDATE gowhatsapp_messages SET deleted = 2, chat = ''`, nil, no_result},
 			"none":    {`DELETE FROM gowhatsapp_messages`, nil, "стара вишня"},
 			"edited":  {`UPDATE gowhatsapp_messages SET deleted = 0, parts = $1`, []any{base64.StdEncoding.EncodeToString(data)}, "нова вишня"},
 			"logged":  {`UPDATE gowhatsapp_messages SET deleted = 0, chat = '', log_path = $1, log_end = $2, log_edit = 1`, []any{path, ends[0]}, "нова вишня"},
 			// there, but not to be read now: a time that is no number
-			"failing": {`UPDATE gowhatsapp_messages SET deleted = 0, sent = 'x'`, nil, ""},
+			"failing": {`UPDATE gowhatsapp_messages SET deleted = 0, sent = 'x'`, nil, no_result},
 			// nor its text, kept in a log which is no file
-			"no log": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '', log_path = $1, log_end = 10`, []any{t.TempDir()}, ""},
+			"no log": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '', log_path = $1, log_end = 10`, []any{t.TempDir()}, no_result},
 			// never to be read: the file's text, or that of an edit the log has
 			"damaged":        {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!'`, nil, "стара вишня"},
 			"damaged logged": {`UPDATE gowhatsapp_messages SET deleted = 0, parts = '!', log_path = $1, log_end = $2, log_edit = 1`, []any{path, ends[0]}, "нова вишня"},
@@ -1042,7 +1043,7 @@ func TestUnreadSettled(t *testing.T) {
 					"a word": handler.lookup_cached_message_by_substring(chat, "вишня"),
 					"its ID": handler.lookup_cached_message_by_id("UNREAD"),
 				} {
-					got := ""
+					got := no_result
 					if m != nil {
 						got = message_text(&m.Message)
 					}
@@ -1224,5 +1225,57 @@ func TestImportTextUnreadable(t *testing.T) {
 	}
 	if len(handler.cachedMessages) != 1 || message_text(&handler.cachedMessages[0].Message) != "слива" {
 		t.Errorf("in the cache: %v", handler.cachedMessages)
+	}
+}
+
+// A log not to be read now: a message whose text it has not found, rather than with no text, but
+// found once it can be; one with no text of its own found all the same, none of the log's put into it
+func TestStoredTextUnreadable(t *testing.T) {
+	chat, _ := types.ParseJID("120363000000000000@g.us")
+	secret := &waE2E.MessageContextInfo{MessageSecret: []byte("secret")}
+	for name, c := range map[string]struct {
+		message *waE2E.Message
+		text    bool // whether the log has its text
+	}{
+		"plain":    {&waE2E.Message{Conversation: proto.String("слива"), MessageContextInfo: secret}, true},
+		"extended": {&waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("слива")}}, true},
+		"image":    {&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("слива")}}, true},
+		"poll":     {&waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("слива?")}, MessageContextInfo: secret}, false},
+		"location": {&waE2E.Message{LocationMessage: &waE2E.LocationMessage{DegreesLatitude: proto.Float64(1)}}, false},
+		"sticker":  {&waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}, false},
+		"voice":    {&waE2E.Message{AudioMessage: &waE2E.AudioMessage{}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, ends := test_log(t, `<span style="color: #16569E"><span style="font-size: smaller">(10:00:00)</span> <b>A Z:</b></span> слива<!--gowhatsapp-message KEPT-->`)
+			handler, store := test_store(t)
+			if !handler.store_message(c.message, "KEPT", chat, chat, types.MessageSource{Chat: chat}, time.Now()) {
+				t.Fatal("not kept")
+			}
+			gowhatsapp_store_logged_edit_go(handler, "KEPT", path, ends[0], 0)
+			if c.text && stored_text(t, store, "KEPT") != "" {
+				t.Fatal("its text not dropped")
+			}
+			if err := os.Rename(path, path+".away"); err != nil {
+				t.Fatal(err)
+			}
+			// one that is there, but no file
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if m := handler.lookup_cached_message_by_id("KEPT"); (m == nil) != c.text {
+				t.Errorf("found with the log not to be read: %v", m != nil)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".away", path); err != nil {
+				t.Fatal(err)
+			}
+			if m := handler.lookup_cached_message_by_id("KEPT"); m == nil {
+				t.Errorf("not found")
+			} else if !proto.Equal(&m.Message, c.message) {
+				t.Errorf("found: %v, not %v", &m.Message, c.message)
+			}
+		})
 	}
 }

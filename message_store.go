@@ -23,6 +23,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 /*
@@ -158,9 +159,9 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				continue
 			}
 			// one kept since (read in by an earlier try, edited or deleted after it): the file's is older
-			stored, deleted, err := handler.stored_since(cached.ID)
-			if err == nil && !stored && !deleted {
-				err = handler.take_logged_edit(cached)
+			state, err := handler.stored_since(cached.ID)
+			if err == nil && !state.whole && !state.deleted {
+				err = state.take_logged_edit(cached)
 			}
 			switch {
 			case err != nil:
@@ -171,7 +172,7 @@ func (handler *Handler) open_message_store(db *sql.DB, old_file string) {
 				failed++
 				cached.seq, cached.pending, cached.unsure = seq, by_word, true
 				continue
-			case stored, deleted:
+			case state.whole, state.deleted:
 				// its place in the order the file's too, which an earlier revision's try made the time it was read in
 				if _, err := store.db.Exec(`UPDATE gowhatsapp_messages SET seq = $3 WHERE account = $1 AND message_id = $2`, store.owner, cached.ID, seq); err != nil {
 					handler.log.Errorf("Failed to order message %s as read in: %v", cached.ID, err)
@@ -268,43 +269,47 @@ func next_seq() int64 {
 	}
 }
 
-// whether the store has a message whole, and whether as deleted; an error if that is not known
-func (handler *Handler) stored_since(id types.MessageID) (bool, bool, error) {
+// what the store has of a message, as read at once: a deletion or an edit between two reads is not
+// to be missed
+type kept_state struct {
+	whole, deleted bool
+	edited         bool // known by the notice of its latest edit, where the log has it:
+	log_path       string
+	log_end        int64
+}
+
+// what the store has of a message; an error if that is not known
+func (handler *Handler) stored_since(id types.MessageID) (kept_state, error) {
 	store := handler.message_db()
 	if store == nil {
-		return false, false, nil
+		return kept_state{}, nil
 	}
 	var chat string
-	var how int
-	err := store.db.QueryRow(`SELECT chat, deleted FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`, store.owner, id).Scan(&chat, &how)
+	var how, log_edit int
+	var state kept_state
+	err := store.db.QueryRow(`SELECT chat, deleted, log_path, log_end, log_edit FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2`,
+		store.owner, id).Scan(&chat, &how, &state.log_path, &state.log_end, &log_edit)
 	if err == sql.ErrNoRows {
-		return false, false, nil
+		return kept_state{}, nil
 	} else if err != nil {
-		return false, false, err
+		return kept_state{}, err
 	}
-	return chat != "" && how == not_deleted, how != not_deleted, nil
+	state.deleted = how != not_deleted
+	state.whole = chat != "" && !state.deleted
+	state.edited = log_edit != 0 && state.log_path != "" && !state.deleted
+	return state, nil
 }
 
 /*
- * One of the old cache file's, known to the store by its log only: if by the notice of an edit
- * since, with the text of that, the file's being older; an error if that cannot be read now. A
+ * One of the old cache file's, not to be had from the store: if edited since, by a notice the log
+ * has, with the text of that, the file's being older; an error if that cannot be read now. A
  * notice gone from the log for good leaves the file's text, there being no other.
  */
-func (handler *Handler) take_logged_edit(cached *CachedMessage) error {
-	store := handler.message_db()
-	if store == nil {
+func (state *kept_state) take_logged_edit(cached *CachedMessage) error {
+	if !state.edited {
 		return nil
 	}
-	var path string
-	var end int64
-	err := store.db.QueryRow(`SELECT log_path, log_end FROM gowhatsapp_messages WHERE account = $1 AND message_id = $2 AND deleted = 0 AND log_edit != 0`,
-		store.owner, cached.ID).Scan(&path, &end)
-	if err == sql.ErrNoRows {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	text, found, err := read_log_line(path, end, true, cached.ID)
+	text, found, err := read_log_line(state.log_path, state.log_end, true, cached.ID)
 	if found {
 		with_text(&cached.Message, text)
 	}
@@ -325,11 +330,11 @@ func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 	if handler.message_db() == nil {
 		return nil
 	}
-	stored, deleted, err := handler.stored_since(cached.ID)
-	if err != nil || deleted {
+	state, err := handler.stored_since(cached.ID)
+	if err != nil || state.deleted {
 		return nil
 	}
-	if stored {
+	if state.whole {
 		fresh, err := handler.stored_copy(cached.ID)
 		if err == nil {
 			return fresh
@@ -337,10 +342,10 @@ func (handler *Handler) settled(cached *CachedMessage) *CachedMessage {
 			return nil
 		}
 	}
-	if handler.take_logged_edit(cached) != nil {
+	if state.take_logged_edit(cached) != nil {
 		return nil
 	}
-	if !stored {
+	if !state.whole {
 		// known now: what comes after is made in the cache too
 		cached.unsure = false
 	}
@@ -377,11 +382,31 @@ func with_text(parts *waE2E.Message, text string) {
 		parts.VideoMessage.Caption = proto.String(text)
 	case parts.GetDocumentMessage() != nil:
 		parts.DocumentMessage.Caption = proto.String(text)
-	case parts.GetAudioMessage() != nil, parts.GetStickerMessage() != nil, parts.GetPtvMessage() != nil, GetAnyPollCreationMessage(parts) != nil:
-		// no text of its own
-	default:
+	case plain_text(parts):
 		parts.Conversation = proto.String(text)
+		// else (a poll, a sticker, a location) no text of its own
 	}
+}
+
+// whether a message is plain text, dropped from it or not: nothing in it but what goes with any
+func plain_text(message *waE2E.Message) bool {
+	plain := true
+	message.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		switch field.Name() {
+		case "conversation", "messageContextInfo", "senderKeyDistributionMessage", "fastRatchetKeySenderKeyDistributionMessage":
+		default:
+			plain = false
+		}
+		return plain
+	})
+	return plain
+}
+
+// whether a message kept may have had its text dropped, the log having it: a medium with no caption
+// may have had none
+func text_dropped(message *waE2E.Message) bool {
+	return !text_present(message) && (message.ExtendedTextMessage != nil || message.ImageMessage != nil ||
+		message.VideoMessage != nil || message.DocumentMessage != nil || plain_text(message))
 }
 
 /*
@@ -956,8 +981,8 @@ func (handler *Handler) stored_message(id string) *CachedMessage {
 // a row whose message is not to be had from it, ever
 var err_damaged = errors.New("damaged")
 
-// the same; nil and no error if not kept, or deleted; an error if it could not be read, with the
-// message if only its text could not, the log not to be read now
+// the same; nil and no error if not kept, or deleted; an error if it, or its text in the log, could
+// not be read
 func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	store := handler.message_db()
 	if store == nil || id == "" {
@@ -988,10 +1013,10 @@ func (handler *Handler) stored_copy(id string) (*CachedMessage, error) {
 	json.Unmarshal([]byte(source), &cached.Source)
 	// its text as kept (newer than a notice logged of an older edit), else (dropped, the log
 	// having it) from the log; an edit's from its notice
-	if log_path != "" && message_text(&cached.Message) == "" {
+	if log_path != "" && text_dropped(&cached.Message) {
 		text, _, err := read_log_line(log_path, log_end, log_edit != 0, id)
 		if err != nil {
-			return cached, err
+			return nil, err
 		}
 		if text != "" {
 			with_text(&cached.Message, text)
