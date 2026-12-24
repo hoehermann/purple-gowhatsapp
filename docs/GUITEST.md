@@ -272,8 +272,9 @@ in the field, past both ends too.
 * The test group shows ours once sent, "Forwarded" over it, with any echo setting but "never":
   "internal" too, as nothing typed is echoed by libpurple.
 * A message of ours forwards as well; one cached no more has no "Forward..." item.
-* An edited message has the item too, clicked on its changed words or the others, whether edited
-  just now or before a restart.
+* A message edited just now has the item too, clicked on its changed words or the others. After a
+  restart, so has its line, with the edit made in it if the build keeps the messages in the
+  database, else as first sent; the notice of the edit has none.
 * With a community joined, look for it in the list: its own group, which takes no messages, is
   not there; its announcements group is, "— announcements" after the community's name. Chats of
   one name, as two groups called alike, are each labelled with their JIDs, not only the later.
