@@ -41,7 +41,7 @@ gowhatsapp_send_file_ended(gpointer data)
     purple_xfer_unref(xfer);
     free(outcome->error); // from Go's C.CString
     g_free(outcome);
-    return G_SOURCE_REMOVE;
+    return FALSE;
 }
 
 // from the goroutine sending the file: taken on in the main loop
