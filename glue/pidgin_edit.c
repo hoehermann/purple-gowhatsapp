@@ -386,15 +386,17 @@ static char *tint_background(GtkWidget *widget, guint16 red, guint16 green, guin
 #undef MIX
 }
 
-// The words of HTML as mark_changes takes the new text's: each tag a break between them, dropped,
+// The words of HTML as mark_changes takes the new text's: the tags dropped, those between words a break,
 // not purple_markup_strip_html's, which writes a link as "text (URL)"
 static char *plain_text(const char *html) {
     GString *stripped = g_string_sized_new(strlen(html));
     for (const char *p = html; *p;) {
         if (*p == '<') {
             const char *end = strchr(p, '>');
+            if (tag_breaks_words(p)) {
+                g_string_append_c(stripped, ' ');
+            }
             p = end != NULL ? end + 1 : p + strlen(p);
-            g_string_append_c(stripped, ' ');
         } else {
             g_string_append_c(stripped, *p++);
         }
