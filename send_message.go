@@ -162,6 +162,12 @@ func (handler *Handler) send_poll_vote(recipient types.JID, isGroup bool, poll_r
 func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pango_message string) bool {
 	body_text, image_ids, err := decompose_html(pango_message)
 	if err != nil {
+		if is_edit, _, _ := parse_edit_command(body_text); is_edit {
+			// a picture amid the text: the text told is all of it, not what comes before the picture
+			whole, _, _ := decompose_html(without_images(pango_message))
+			_, _, new_text := parse_edit_command(whole)
+			return handler.edit_refused(recipient, isGroup, "an edit cannot add a picture.", new_text)
+		}
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, err.Error())
 		return false
 	}
@@ -363,6 +369,19 @@ func (handler *Handler) send_link_message(recipient types.JID, isGroup bool, lin
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, fmt.Sprintf("%s has been forwarded.", link)) // TODO: specify whether image, video, audio or document message has been chosen
 		return true
 	}
+}
+
+// The markup without the pictures in it
+func without_images(htmldata string) string {
+	var rest strings.Builder
+	tokenizer := html.NewTokenizer(strings.NewReader(htmldata))
+	for tokenizer.Next() != html.ErrorToken {
+		raw := string(tokenizer.Raw()) // before Token(), which goes on from there
+		if token := tokenizer.Token(); !strings.EqualFold(token.Data, "img") || token.Type == html.TextToken {
+			rest.WriteString(raw)
+		}
+	}
+	return rest.String()
 }
 
 func decompose_html(htmldata string) (string, []int, error) {
