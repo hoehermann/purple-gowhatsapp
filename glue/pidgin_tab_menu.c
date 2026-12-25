@@ -12,13 +12,16 @@
  * button pressed on a tab: an item for each tab, then Pidgin's (Close other tabs, ...), which it
  * adds the first time, just after this. Pressed so, ahead of Pidgin and GTK, the items of the
  * conversation under the pointer are put right after the tabs' items, after a separator, so as to
- * be in the same place each time: made anew each time, as the conversation and its menu change. Picking one finds the buddy or chat and its menu again,
- * and the item by its labels, as either may have changed or gone meanwhile.
+ * be in the same place each time: made anew each time, as the conversation and its menu change.
+ * Opened from the keyboard instead, the menu gets those of the tab in front. Picking one finds the
+ * buddy or chat and its menu again, and the item by its labels, as either may have changed or gone
+ * meanwhile.
  */
 
 static GList *(*p_pidgin_conv_windows_get_list)(void);
 static int (*p_pidgin_conv_get_tab_at_xy)(PidginWindow *win, int x, int y, gboolean *to_right);
 static PidginConversation *(*p_pidgin_conv_window_get_gtkconv_at_index)(const PidginWindow *win, int index);
+static PidginConversation *(*p_pidgin_conv_window_get_active_gtkconv)(const PidginWindow *win);
 static GType (*p_gtk_widget_get_type)(void);
 static GtkWidget *(*p_gtk_widget_get_parent)(GtkWidget *widget);
 static void (*p_gtk_widget_show_all)(GtkWidget *widget);
@@ -37,6 +40,8 @@ static gint (*p_gtk_notebook_get_n_pages)(GtkNotebook *notebook);
 
 static guint press_signal = 0;
 static gulong press_hook = 0;
+static guint menu_signal = 0;
+static gulong menu_hook = 0;
 
 // the items put into a notebook's menu, to be taken out before it opens again
 #define TAB_ITEMS_KEY "gowhatsapp-tab-items"
@@ -180,6 +185,42 @@ static void add_items(GtkWidget *gtk_menu, gint *position, GList *menu, PurpleCo
     g_hash_table_destroy(seen);
 }
 
+// The items in the menu of the window's tabs made anew: those of the conversation, none if it is not ours
+static void refill_menu(PidginWindow *win, PidginConversation *gtkconv) {
+    GtkNotebook *tabs = (GtkNotebook *)win->notebook;
+    GtkWidget *menu = tabs->menu;
+    if (menu == NULL) {
+        return;
+    }
+    GPtrArray *ours = g_object_get_data(G_OBJECT(menu), TAB_ITEMS_KEY);
+    if (ours == NULL) {
+        ours = g_ptr_array_new();
+        g_object_set_data_full(G_OBJECT(menu), TAB_ITEMS_KEY, ours, (GDestroyNotify)g_ptr_array_unref);
+    }
+    for (guint i = 0; i < ours->len; i++) {
+        p_gtk_widget_destroy(g_ptr_array_index(ours, i));
+    }
+    g_ptr_array_set_size(ours, 0);
+    PurpleConversation *conv = gtkconv != NULL ? gtkconv->active_conv : NULL;
+    PurpleAccount *account = conv != NULL ? purple_conversation_get_account(conv) : NULL;
+    if (account == NULL || !purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID)) {
+        return;
+    }
+    GList *items = node_menu(account, conversation_node(account, purple_conversation_get_name(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT));
+    if (items != NULL) {
+        // after the tabs' items, one for each page
+        gint position = p_gtk_notebook_get_n_pages(tabs);
+        GtkWidget *separator = p_gtk_separator_menu_item_new();
+        put_item(menu, separator, &position);
+        g_ptr_array_add(ours, separator);
+        add_items(menu, &position, items, conv, NULL, ours);
+        for (guint i = 0; i < ours->len; i++) {
+            p_gtk_widget_show_all(g_ptr_array_index(ours, i));
+        }
+    }
+    menu_free(items);
+}
+
 // The conversation whose page is child, if widget is in its name bar
 static PidginConversation *bar_pressed(PidginWindow *win, GtkWidget *child, GtkWidget *widget) {
     for (GList *c = win->gtkconvs; c != NULL; c = c->next) {
@@ -227,39 +268,21 @@ static gboolean tabs_pressed(GSignalInvocationHint *hint, guint count, const GVa
         if (in_bar == NULL && (child != NULL ? p_gtk_notebook_page_num(tabs, child) >= 0 : event->window != tabs->event_window)) {
             break;
         }
-        GtkWidget *menu = tabs->menu;
-        if (menu == NULL) {
-            break;
-        }
-        GPtrArray *ours = g_object_get_data(G_OBJECT(menu), TAB_ITEMS_KEY);
-        if (ours == NULL) {
-            ours = g_ptr_array_new();
-            g_object_set_data_full(G_OBJECT(menu), TAB_ITEMS_KEY, ours, (GDestroyNotify)g_ptr_array_unref);
-        }
-        for (guint i = 0; i < ours->len; i++) {
-            p_gtk_widget_destroy(g_ptr_array_index(ours, i));
-        }
-        g_ptr_array_set_size(ours, 0);
-        PidginConversation *gtkconv = in_bar != NULL ? in_bar : p_pidgin_conv_window_get_gtkconv_at_index(win, p_pidgin_conv_get_tab_at_xy(win, event->x_root, event->y_root, NULL));
-        PurpleConversation *conv = gtkconv != NULL ? gtkconv->active_conv : NULL;
-        PurpleAccount *account = conv != NULL ? purple_conversation_get_account(conv) : NULL;
-        if (account == NULL || !purple_strequal(purple_account_get_protocol_id(account), GOWHATSAPP_PRPL_ID)) {
-            break;
-        }
-        GList *items = node_menu(account, conversation_node(account, purple_conversation_get_name(conv), purple_conversation_get_type(conv) == PURPLE_CONV_TYPE_CHAT));
-        if (items != NULL) {
-            // after the tabs' items, one for each page
-            gint position = p_gtk_notebook_get_n_pages(tabs);
-            GtkWidget *separator = p_gtk_separator_menu_item_new();
-            put_item(menu, separator, &position);
-            g_ptr_array_add(ours, separator);
-            add_items(menu, &position, items, conv, NULL, ours);
-            for (guint i = 0; i < ours->len; i++) {
-                p_gtk_widget_show_all(g_ptr_array_index(ours, i));
-            }
-        }
-        menu_free(items);
+        refill_menu(win, in_bar != NULL ? in_bar : p_pidgin_conv_window_get_gtkconv_at_index(win, p_pidgin_conv_get_tab_at_xy(win, event->x_root, event->y_root, NULL)));
         break;
+    }
+    return TRUE;
+}
+
+// The menu asked for by the keyboard, with the tabs focused: GTK opens it for the tab in front
+static gboolean tabs_menu_asked(GSignalInvocationHint *hint, guint count, const GValue *params, gpointer data) {
+    GtkWidget *widget = count > 0 ? g_value_get_object(&params[0]) : NULL;
+    for (GList *w = p_pidgin_conv_windows_get_list(); w != NULL && widget != NULL; w = w->next) {
+        PidginWindow *win = w->data;
+        if (win->notebook == widget) {
+            refill_menu(win, p_pidgin_conv_window_get_active_gtkconv(win));
+            break;
+        }
     }
     return TRUE;
 }
@@ -276,6 +299,7 @@ void gowhatsapp_pidgin_tab_menu_init(PurplePlugin *plugin) {
         LOOK_UP(self, pidgin_conv_windows_get_list) &&
         LOOK_UP(self, pidgin_conv_get_tab_at_xy) &&
         LOOK_UP(self, pidgin_conv_window_get_gtkconv_at_index) &&
+        LOOK_UP(self, pidgin_conv_window_get_active_gtkconv) &&
         LOOK_UP(self, gtk_widget_get_type) &&
         LOOK_UP(self, gtk_widget_get_parent) &&
         LOOK_UP(self, gtk_widget_show_all) &&
@@ -296,12 +320,18 @@ void gowhatsapp_pidgin_tab_menu_init(PurplePlugin *plugin) {
     }
     press_signal = g_signal_lookup("button-press-event", p_gtk_widget_get_type());
     press_hook = press_signal ? g_signal_add_emission_hook(press_signal, 0, tabs_pressed, NULL, NULL) : 0;
+    menu_signal = g_signal_lookup("popup-menu", p_gtk_widget_get_type());
+    menu_hook = menu_signal ? g_signal_add_emission_hook(menu_signal, 0, tabs_menu_asked, NULL, NULL) : 0;
 }
 
 void gowhatsapp_pidgin_tab_menu_uninit(void) {
     if (press_hook != 0) {
         g_signal_remove_emission_hook(press_signal, press_hook);
         press_hook = 0;
+    }
+    if (menu_hook != 0) {
+        g_signal_remove_emission_hook(menu_signal, menu_hook);
+        menu_hook = 0;
     }
 }
 
