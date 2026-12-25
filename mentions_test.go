@@ -31,6 +31,13 @@ func TestMentioningForgotten(t *testing.T) {
 	if take_mentioning(account, "OLD") || !take_mentioning(account, "NEW") {
 		t.Error("the old one kept, or the new one not")
 	}
+	// also when no other comes
+	remember_mentioning(account, "OLD")
+	mentioning.ids[mention{account, "OLD"}] = time.Now().Add(-25 * time.Hour)
+	sweep_mentions()
+	if len(mentioning.ids) != 0 || mentions_swept {
+		t.Error("an old one kept after the sweep, or the sweep going on with none left")
+	}
 }
 
 // What a message answers is told by its kind, a video note's too

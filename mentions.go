@@ -83,9 +83,35 @@ func (handler *Handler) mentions_me(message *waE2E.Message) bool {
 func remember_mentioning(account *PurpleAccount, id string) {
 	mentioning.Lock()
 	defer mentioning.Unlock()
+	forget_old_mentions()
+	if !mentions_swept {
+		// looked at again later, also if no other comes
+		mentions_swept = true
+		time.AfterFunc(mention_kept, sweep_mentions)
+	}
+	mentioning.ids[mention{account, id}] = time.Now()
+}
+
+// how long a message not shown after all is remembered: not received as a file, say, or its account closed
+const mention_kept = 24 * time.Hour
+
+// whether they are to be looked at again; with the lock held, as all here
+var mentions_swept = false
+
+func forget_old_mentions() {
 	now := time.Now()
-	maps.DeleteFunc(mentioning.ids, func(_ mention, came time.Time) bool { return now.Sub(came) > 24*time.Hour })
-	mentioning.ids[mention{account, id}] = now
+	maps.DeleteFunc(mentioning.ids, func(_ mention, came time.Time) bool { return now.Sub(came) > mention_kept })
+}
+
+// Forgets the old ones, until none is left: a day after the first, and each day after that
+func sweep_mentions() {
+	mentioning.Lock()
+	defer mentioning.Unlock()
+	forget_old_mentions()
+	mentions_swept = len(mentioning.ids) > 0
+	if mentions_swept {
+		time.AfterFunc(mention_kept, sweep_mentions)
+	}
 }
 
 // whether the message was remembered, for that account; no longer after
