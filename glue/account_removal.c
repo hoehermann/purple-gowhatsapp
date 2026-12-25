@@ -59,7 +59,22 @@ static void keep_conversations(PurpleAccount *account, const char *name) {
         if (standin == NULL) {
             standin = new_standin(account);
         }
+        /*
+         * purple finds conversations by account and name, and does not note a change of account: found
+         * as the removed account's, this one would still be when it is closed and freed, should a new
+         * account be put at the same address. A change of name is noted: under one never asked for
+         * while it changes hands, then its own again.
+         */
+        char *conv_name = g_strdup(purple_conversation_get_name(conv));
+        char *title = g_strdup(purple_conversation_get_title(conv));
+        char *unused_name = g_strdup_printf("removed account's %p", conv);
+        purple_conversation_set_name(conv, unused_name);
         purple_conversation_set_account(conv, standin);
+        purple_conversation_set_name(conv, conv_name);
+        purple_conversation_set_title(conv, title);
+        g_free(unused_name);
+        g_free(title);
+        g_free(conv_name);
     }
     g_free(notice);
     g_free(escaped);
