@@ -134,26 +134,50 @@ func (handler *Handler) lookup_editable_message(chat types.JID, id string) *Cach
 }
 
 /*
+ * Whether a reference to a message is an ID, as Pidgin's menu gives it, and not a word of a text:
+ * 16 upper-case hexadecimal digits at least, as WhatsApp's apps and whatsmeow make them.
+ */
+func is_message_id(reference string) bool {
+	return len(reference) >= 16 && strings.Trim(reference, "0123456789ABCDEF") == ""
+}
+
+/*
+ * The message of ours in the chat with this ID, or else the most recent with this word in it. An ID
+ * is not looked for in the texts: the message chosen, gone from the cache, is no other's.
+ */
+func (handler *Handler) lookup_own_message(chat types.JID, reference string) *CachedMessage {
+	cached_message := handler.lookup_cached_message_by_id(reference)
+	if cached_message != nil && cached_message.Source.IsFromMe && cached_message.Chat.ToNonAD() == chat.ToNonAD() {
+		return cached_message
+	}
+	if is_message_id(reference) {
+		return nil
+	}
+	return handler.lookup_own_message_by_substring(chat, reference)
+}
+
+// why an edit was not made, with the text written, the input field having been emptied already; false
+func (handler *Handler) edit_refused(recipient types.JID, isGroup bool, reason string, text string) bool {
+	notice := "Unable to edit: " + reason
+	if text != "" {
+		notice += "\nThe text was: " + text
+	}
+	purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, escape_text(notice))
+	return false
+}
+
+/*
  * Edits a message of ours, found by its ID or by a word of its text.
  * Returns true on success.
  */
 func (handler *Handler) send_edit(recipient types.JID, isGroup bool, reference string, text string) bool {
 	fail := func(reason string) bool {
-		// the text written is kept in the notice, the input field having been emptied already
-		notice := "Unable to edit: " + reason
-		if text != "" {
-			notice += "\nThe text was: " + text
-		}
-		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, escape_text(notice))
-		return false
+		return handler.edit_refused(recipient, isGroup, reason, text)
 	}
 	if reference == "" {
 		return fail("usage is ?edit ID text")
 	}
-	cached_message := handler.lookup_cached_message_by_id(reference)
-	if cached_message == nil || !cached_message.Source.IsFromMe || cached_message.Chat.ToNonAD() != recipient.ToNonAD() {
-		cached_message = handler.lookup_own_message_by_substring(recipient, reference)
-	}
+	cached_message := handler.lookup_own_message(recipient, reference)
 	if cached_message == nil {
 		return fail("no message of ours found in the cache.")
 	}
@@ -225,6 +249,14 @@ func (handler *Handler) note_sent(id string) {
 	last_sent.Lock()
 	defer last_sent.Unlock()
 	last_sent.ids[handler.account] = id
+}
+
+// the same for a medium, where purple is to write the echo
+func (handler *Handler) note_echo(id string) {
+	setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+	if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
+		handler.note_sent(id)
+	}
 }
 
 // The ID of the message just sent, if the sending waited for it, and is over; NULL otherwise. The caller frees it.

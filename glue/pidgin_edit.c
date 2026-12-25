@@ -40,6 +40,7 @@ static GtkWidget *(*p_gtk_separator_menu_item_new)(void);
 static GtkWidget *(*p_gtk_menu_item_new_with_mnemonic)(const gchar *label);
 static void (*p_gtk_menu_shell_append)(GtkMenuShell *menu_shell, GtkWidget *child);
 static void (*p_gtk_imhtml_delete)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *end);
+static char *(*p_gtk_imhtml_get_text)(GtkIMHtml *imhtml, GtkTextIter *start, GtkTextIter *stop);
 static void (*p_gtk_imhtml_insert_html_at_iter)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GtkTextIter *iter);
 static void (*p_gtk_imhtml_append_text_with_images)(GtkIMHtml *imhtml, const gchar *text, GtkIMHtmlOptions options, GSList *unused);
 static gchar *(*p_gtk_imhtml_get_markup)(GtkIMHtml *imhtml);
@@ -111,9 +112,22 @@ void gowhatsapp_pidgin_log_only(gboolean log_only) {
 // libpurple's echo of an IM sent is written after the sending returns: the ID goes with the next message written only
 static gboolean echo_pending = FALSE;
 
+// no echo came (not to be shown, or held back by another plug-in): the ID is not the next message's
+static gboolean echo_over(gpointer data) {
+    if (echo_pending) {
+        echo_pending = FALSE;
+        gowhatsapp_pidgin_writing_message(NULL);
+    }
+    return FALSE;
+}
+
 void gowhatsapp_pidgin_echo_message(const char *id) {
     gowhatsapp_pidgin_writing_message(id);
     echo_pending = writing_id != NULL;
+    if (echo_pending) {
+        // the echo is written at once, before anything else is
+        g_timeout_add(0, echo_over, NULL);
+    }
 }
 
 /*
@@ -176,6 +190,25 @@ static gboolean is_space(char c) {
     return c == ' ' || c == '\n' || c == '\t' || c == '\r';
 }
 
+// Whether a tag stands between words: not one of formatting, or a link's, which may be inside one
+static gboolean tag_breaks_words(const char *tag) {
+    static const char *const formatting[] = {"a", "b", "strong", "i", "em", "u", "s", "strike", "del", "span", "font", "sub", "sup"};
+    if (g_str_has_prefix(tag, "<!--")) {
+        return FALSE;
+    }
+    const char *name = tag + (tag[1] == '/' ? 2 : 1);
+    gsize length = 0;
+    while (g_ascii_isalnum(name[length])) {
+        length++;
+    }
+    for (gsize i = 0; i < G_N_ELEMENTS(formatting); i++) {
+        if (strlen(formatting[i]) == length && g_ascii_strncasecmp(name, formatting[i], length) == 0) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 /*
  * The new HTML of an edited message, its words compared with the earlier plain text's: those
  * added on a background of one colour, those removed put back where they were on another.
@@ -183,10 +216,13 @@ static gboolean is_space(char c) {
  * marks them.
  */
 static char *mark_changes(const char *previous, const char *html, const char *removed_color, const char *added_color) {
-    // the new text as words, and tags and spaces between them, all kept as they are
+    // the new text as words, and tags and spaces between them, all kept as they are; a word with
+    // tags of formatting inside it is of several tokens
+    enum { NOT_WORD, WORD_START, WORD_REST };
     GPtrArray *tokens = g_ptr_array_new_with_free_func(g_free);
-    GArray *is_word = g_array_new(FALSE, FALSE, sizeof(gboolean));
+    GArray *kinds = g_array_new(FALSE, FALSE, sizeof(gint));
     GPtrArray *new_words = g_ptr_array_new_with_free_func(g_free); // unescaped, to compare
+    gboolean in_word = FALSE;
     for (const char *p = html; *p;) {
         const char *end = p;
         if (*p == '<') {
@@ -201,12 +237,28 @@ static char *mark_changes(const char *previous, const char *html, const char *re
                 end++;
             }
         }
-        gboolean word = *p != '<' && !is_space(*p);
         g_ptr_array_add(tokens, g_strndup(p, end - p));
-        g_array_append_val(is_word, word);
-        if (word) {
-            g_ptr_array_add(new_words, purple_unescape_html(g_ptr_array_index(tokens, tokens->len - 1)));
+        gint kind = NOT_WORD;
+        if (*p == '<') {
+            in_word = in_word && !tag_breaks_words(p);
+        } else if (is_space(*p)) {
+            in_word = FALSE;
+        } else {
+            char *text = purple_unescape_html(g_ptr_array_index(tokens, tokens->len - 1));
+            if (in_word) {
+                kind = WORD_REST;
+                char **last = (char **)&g_ptr_array_index(new_words, new_words->len - 1);
+                char *whole = g_strconcat(*last, text, NULL);
+                g_free(*last);
+                g_free(text);
+                *last = whole;
+            } else {
+                kind = WORD_START;
+                g_ptr_array_add(new_words, text);
+            }
+            in_word = TRUE;
         }
+        g_array_append_val(kinds, kind);
         p = end;
     }
     GPtrArray *old_words = g_ptr_array_new_with_free_func(g_free);
@@ -278,27 +330,30 @@ static char *mark_changes(const char *previous, const char *html, const char *re
         gsize outside = 0;
         for (guint i = 0, word = 0; i < tokens->len; i++) {
             const char *token = g_ptr_array_index(tokens, i);
-            if (!g_array_index(is_word, gboolean, i)) {
+            gint kind = g_array_index(kinds, gint, i);
+            if (kind == NOT_WORD) {
                 g_string_append(out, token);
                 if (token[0] != '<' || g_str_has_prefix(token, "</")) {
                     outside = out->len;
                 }
                 continue;
             }
-            if (removed[word]->len > 0) {
-                char *escaped = g_markup_escape_text(removed[word]->str, -1);
+            if (kind == WORD_START) {
+                word++;
+            }
+            if (kind == WORD_START && removed[word - 1]->len > 0) {
+                char *escaped = g_markup_escape_text(removed[word - 1]->str, -1);
                 char *put_back = g_strdup_printf("<font back=\"%s\">%s</font> ", removed_color, escaped);
                 g_string_insert(out, outside, put_back);
                 g_free(put_back);
                 g_free(escaped);
             }
-            if (added[word]) {
+            if (added[word - 1]) {
                 g_string_append_printf(out, "<font back=\"%s\">%s</font>", added_color, token);
             } else {
                 g_string_append(out, token);
             }
             outside = out->len;
-            word++;
         }
         if (new_count > 0 && removed[new_count]->len > 0) {
             char *escaped = g_markup_escape_text(removed[new_count]->str, -1);
@@ -318,7 +373,7 @@ static char *mark_changes(const char *previous, const char *html, const char *re
 #undef NEW
     g_ptr_array_free(old_words, TRUE);
     g_ptr_array_free(new_words, TRUE);
-    g_array_free(is_word, TRUE);
+    g_array_free(kinds, TRUE);
     g_ptr_array_free(tokens, TRUE);
     return result;
 }
@@ -364,10 +419,11 @@ gboolean gowhatsapp_pidgin_write_edit(PurpleConversation *conv, const char *id, 
         // trimmed away
         return FALSE;
     }
-    // compared with the text as last edited, or as the conversation shows it
+    // compared with the text as last edited, or as the conversation shows it: its smileys, shown
+    // as pictures, as the text they stand for
     char *key = g_strconcat(EDITED_KEY, id, NULL);
     const char *edited = g_object_get_data(G_OBJECT(buffer), key);
-    char *previous = edited != NULL ? plain_text(edited) : p_gtk_text_buffer_get_text(buffer, &body, &end, FALSE);
+    char *previous = edited != NULL ? plain_text(edited) : p_gtk_imhtml_get_text(imhtml, &body, &end);
     char *removed_color = tint_background((GtkWidget *)(imhtml), 0xFFFF, 0, 0);
     char *added_color = tint_background((GtkWidget *)(imhtml), 0, 0xC0C0, 0);
     char *marked = mark_changes(previous, html, removed_color, added_color);
@@ -686,6 +742,7 @@ void gowhatsapp_pidgin_edit_init(PurplePlugin *plugin) {
         LOOK_UP(self, gtk_menu_item_new_with_mnemonic) &&
         LOOK_UP(self, gtk_menu_shell_append) &&
         LOOK_UP(self, gtk_imhtml_delete) &&
+        LOOK_UP(self, gtk_imhtml_get_text) &&
         LOOK_UP(self, gtk_imhtml_insert_html_at_iter) &&
         LOOK_UP(self, gtk_imhtml_append_text_with_images) &&
         LOOK_UP(self, gtk_imhtml_get_markup);
