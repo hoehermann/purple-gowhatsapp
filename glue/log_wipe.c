@@ -218,7 +218,8 @@ guint wipeLoggedMessage(PurpleAccount *account, PurpleConversationType type, con
             break;
         }
     }
-    g_list_free_full(logs, (GDestroyNotify)purple_log_free);
+    g_list_foreach(logs, (GFunc)purple_log_free, NULL);
+    g_list_free(logs);
     purple_debug_misc(GOWHATSAPP_NAME, "Message %s wiped from %u logs of %s\n", messageId, wiped, name);
     return wiped;
 }
