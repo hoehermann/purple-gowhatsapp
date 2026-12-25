@@ -2657,13 +2657,20 @@ static GPtrArray *lines_of_message(PurpleAccount *account, const char *name, gbo
         const char *path = g_ptr_array_index(paths, p);
         GPtrArray *logged = read_log(path);
         char *directory = g_path_get_dirname(path);
-        for (guint i = 0; logged != NULL && i < logged->len; i++) {
+        guint after_last = logged != NULL ? logged->len : 0;
+        while (after_last > 0 && strstr(g_ptr_array_index(logged, after_last - 1), id) == NULL) {
+            after_last--;
+        }
+        time_t latest = 0;
+        for (guint i = 0; i < after_last; i++) {
             const char *html = g_ptr_array_index(logged, i);
+            // of the lines between too, which tell the day
+            time_t when = gowhatsapp_logged_time_in_turn(path, html, &latest);
             if (strstr(html, id) == NULL) {
                 continue;
             }
             LoggedLine *line = g_new0(LoggedLine, 1);
-            line->when = gowhatsapp_logged_time(path, html);
+            line->when = when;
             line->imageIds = g_array_new(FALSE, FALSE, sizeof(int));
             line->html = load_logged_images(html, directory, line->imageIds);
             g_ptr_array_add(lines, line);

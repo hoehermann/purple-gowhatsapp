@@ -190,6 +190,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 				isEdit = true
 				edited_id = pm.GetKey().GetID()
 			} else if pm.Type != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE {
+				defer handler.forget_edited(pm.GetKey().GetID()) // once told of, below
 				// the sender deleted a message for everyone
 				// Type must be checked for presence since REVOKE is the enum's zero value
 				text += fmt.Sprintf("deleted %s.", handler.describe_cached_message(pm.GetKey().GetID()))

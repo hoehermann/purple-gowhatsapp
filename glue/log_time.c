@@ -93,7 +93,7 @@ static gboolean logged_clock(const char *start, const char *end, int *h, int *m,
     return found;
 }
 
-time_t gowhatsapp_logged_time(const char *path, const char *line) {
+static time_t logged_time(const char *path, const char *line, gboolean *has_date) {
     char *base = g_path_get_basename(path);
     time_t when = 0;
     // the log's begun, as libpurple reads its name (2026-11-01.011000-0500EST.html), the zone's offset with it
@@ -113,6 +113,7 @@ time_t gowhatsapp_logged_time(const char *path, const char *line) {
         }
         // a line's own date, as given; else the log's
         gboolean dated = g_date_valid(date);
+        *has_date = dated;
         if (dated) {
             year = g_date_get_year(date);
             month = g_date_get_month(date);
@@ -132,5 +133,28 @@ time_t gowhatsapp_logged_time(const char *path, const char *line) {
         }
     }
     g_free(base);
+    return when;
+}
+
+time_t gowhatsapp_logged_time(const char *path, const char *line) {
+    gboolean has_date = FALSE;
+    return logged_time(path, line, &has_date);
+}
+
+// what libpurple logs without its date is no older than this, with a minute for clocks that differ
+#define UNDATED_AT_MOST (21 * 60)
+
+time_t gowhatsapp_logged_time_in_turn(const char *path, const char *line, time_t *latest) {
+    gboolean has_date = FALSE;
+    time_t when = logged_time(path, line, &has_date);
+    if (when == 0) {
+        return 0;
+    }
+    if (!has_date && *latest - when > UNDATED_AT_MOST) {
+        // too long before what is logged already: of a later day, the first it can be
+        const time_t day = 24 * 3600;
+        when += (*latest - UNDATED_AT_MOST - when + day - 1) / day * day;
+    }
+    *latest = MAX(*latest, when);
     return when;
 }

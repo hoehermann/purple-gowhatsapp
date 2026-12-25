@@ -13,4 +13,12 @@
  */
 time_t gowhatsapp_logged_time(const char *path, const char *line);
 
+/*
+ * The same for each line of a log in turn, from its first (latest: 0 before it, then as left): a
+ * log is written for as long as its conversation is open, on whichever days, and a line's time has
+ * no date unless it is logged late. The days follow from the lines before, unless one passed with
+ * none.
+ */
+time_t gowhatsapp_logged_time_in_turn(const char *path, const char *line, time_t *latest);
+
 #endif
