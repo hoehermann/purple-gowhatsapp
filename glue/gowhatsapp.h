@@ -86,6 +86,8 @@ void gowhatsapp_account_removal_init(PurplePlugin *plugin);
 void gowhatsapp_account_removal_uninit(void);
 void gowhatsapp_account_logout_done(char *text);
 void gowhatsapp_media_uninit(void);
+// before the account goes: what waits to be logged is, and its media are forgotten
+void gowhatsapp_media_forget_account(PurpleAccount *account);
 void gowhatsapp_show_media(gowhatsapp_message_t *gwamsg);
 void gowhatsapp_media_fetched(gowhatsapp_message_t *gwamsg);
 // opens the cache of downloads in the desktop's file manager

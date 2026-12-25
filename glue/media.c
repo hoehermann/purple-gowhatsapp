@@ -1248,6 +1248,21 @@ static void deleting_conversation(PurpleConversation *conv, gpointer data) {
     }
 }
 
+void gowhatsapp_media_forget_account(PurpleAccount *account) {
+    if (items == NULL) {
+        return;
+    }
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, items);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        // logged by media_item_free(), if it waits to be
+        if (((media_item *)value)->account == account) {
+            g_hash_table_iter_remove(&iter);
+        }
+    }
+}
+
 static guint connect_source = 0;
 
 /*
@@ -1310,5 +1325,8 @@ void gowhatsapp_media_init(PurplePlugin *plugin) {
 }
 
 void gowhatsapp_media_uninit(void) {
+}
+
+void gowhatsapp_media_forget_account(PurpleAccount *account) {
 }
 #endif

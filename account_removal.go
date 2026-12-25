@@ -36,6 +36,7 @@ type removed_account struct {
 	username  string
 	address   string            // of the database, for the rows of the plug-in's tables
 	logs      string            // the folder of the account's logs, "" if none
+	all_logs  string            // the folder of all accounts' logs
 	media     map[string]uint64 // pictures, videos and voice messages: their sizes, by path
 	documents map[string]uint64 // the other files
 }
@@ -85,11 +86,21 @@ type log_links struct {
 
 /*
  * The files the logs under a folder link: by their hash, or their path, each as a medium or not.
- * A folder skipped: another account's logs, when looking for the files this one's alone link.
+ * A folder skipped: this account's logs, when looking for the files the others link too. Whether
+ * all was read is told: what is not may link any file.
  */
-func find_log_links(root string, skip string, media *log_links, documents *log_links) (count int, bytes uint64) {
+func find_log_links(root string, skip string, media *log_links, documents *log_links) (count int, bytes uint64, complete bool) {
+	complete = true
+	unread := func(path string, err error) {
+		// one gone meanwhile links nothing
+		if !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "whatsmeow: %s could not be read: %v\n", path, err)
+			complete = false
+		}
+	}
 	filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			unread(path, err)
 			return nil
 		}
 		if entry.IsDir() {
@@ -104,6 +115,7 @@ func find_log_links(root string, skip string, media *log_links, documents *log_l
 		}
 		data, read_err := os.ReadFile(path)
 		if read_err != nil {
+			unread(path, read_err)
 			return nil
 		}
 		text := string(data)
@@ -128,7 +140,7 @@ func find_log_links(root string, skip string, media *log_links, documents *log_l
 		}
 		return nil
 	})
-	return count, bytes
+	return count, bytes, complete
 }
 
 func new_log_links() *log_links {
@@ -136,13 +148,38 @@ func new_log_links() *log_links {
 }
 
 /*
+ * The files the logs of the other accounts link, by path or by hash, by their paths; nil if not
+ * all of those logs could be read.
+ */
+func files_of_others(all_logs string, logs string) map[string]bool {
+	files := map[string]bool{}
+	if all_logs == "" {
+		return files
+	}
+	links := new_log_links()
+	if _, _, complete := find_log_links(all_logs, logs, links, links); !complete {
+		return nil
+	}
+	for path := range links.paths {
+		files[path] = true
+	}
+	for hash := range links.hashes {
+		if path := downloaded_media.path_of(hash); path != "" {
+			files[filepath.Clean(path)] = true
+		}
+	}
+	return files
+}
+
+/*
  * The files of the folder of downloads these links give, with their sizes, but those the other
  * accounts' logs link too.
  */
-func linked_files(links *log_links, others_media *log_links, others_documents *log_links) map[string]uint64 {
+func linked_files(links *log_links, others map[string]bool) map[string]uint64 {
 	files := map[string]uint64{}
 	add := func(path string) {
-		if !downloaded_media.in_cache(path) || others_media.paths[path] || others_documents.paths[path] {
+		path = filepath.Clean(path)
+		if !downloaded_media.in_cache(path) || others[path] {
 			return
 		}
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
@@ -150,9 +187,6 @@ func linked_files(links *log_links, others_media *log_links, others_documents *l
 		}
 	}
 	for hash := range links.hashes {
-		if others_media.hashes[hash] || others_documents.hashes[hash] {
-			continue
-		}
 		if path := downloaded_media.path_of(hash); path != "" {
 			add(path)
 		}
@@ -171,35 +205,119 @@ func total_size(files map[string]uint64) uint64 {
 	return total
 }
 
+// how long the database may take to tell or forget what is stored
+const stored_wait = 5 * time.Second
+
+/*
+ * Does something with each of the plug-in's own tables which the account's database has, all of
+ * it or nothing.
+ */
+func (plan *removed_account) in_tables(do func(tx *sql.Tx, table string) error) error {
+	db, _, err := open_database(plan.address, plan.user_dir, plan.username, waLog.Noop)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), stored_wait)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	has_table := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $1`
+	if strings.HasPrefix(plan.address, "postgres:") {
+		has_table = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ANY (current_schemas(false)) AND table_name = $1`
+	}
+	for _, table := range []string{"gowhatsapp_reactions", "gowhatsapp_messages"} {
+		found := 0
+		if err := tx.QueryRow(has_table, table).Scan(&found); err != nil {
+			return err
+		}
+		if found == 0 {
+			continue
+		}
+		if err := do(tx, table); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// the files the messages and reactions are kept in, where there is no table for them
+func (plan *removed_account) stored_files() []string {
+	return []string{filepath.Join(plan.user_dir, plan.username+".json"), filepath.Join(plan.user_dir, plan.username+"-reactions.json")}
+}
+
+// whether messages or reactions of the account are stored, logged or not; also if that cannot be told
+func (plan *removed_account) has_stored() bool {
+	for _, path := range plan.stored_files() {
+		// none is written as "null" or "[]"
+		if info, err := os.Stat(path); err == nil && info.Size() > 4 {
+			return true
+		}
+	}
+	stored := 0
+	err := plan.in_tables(func(tx *sql.Tx, table string) error {
+		count := 0
+		err := tx.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE account = $1`, plan.username).Scan(&count)
+		stored += count
+		return err
+	})
+	return err != nil || stored > 0
+}
+
+func (plan *removed_account) forget_stored() error {
+	err := plan.in_tables(func(tx *sql.Tx, table string) error {
+		_, err := tx.Exec(`DELETE FROM `+table+` WHERE account = $1`, plan.username)
+		return err
+	})
+	for _, path := range plan.stored_files() {
+		if remove_err := os.Remove(path); remove_err != nil && !os.IsNotExist(remove_err) && err == nil {
+			err = remove_err
+		}
+	}
+	return err
+}
+
+/*
+ * Tells what is kept of the account: the counts of files are -1 if it is not known which of them
+ * the other accounts' logs show, and none of them is offered then.
+ */
 //export gowhatsapp_go_account_removed
 func gowhatsapp_go_account_removed(purple_user_dir *C.char, username *C.char, credentials *C.char, address *C.char, logs *C.char, all_logs *C.char,
-	log_count *C.int, log_bytes *C.longlong, media_count *C.int, media_bytes *C.longlong, document_count *C.int, document_bytes *C.longlong) C.int {
+	log_count *C.int, log_bytes *C.longlong, stored *C.int, media_count *C.int, media_bytes *C.longlong, document_count *C.int, document_bytes *C.longlong) C.int {
 	user_dir := C.GoString(purple_user_dir)
 	name := C.GoString(username)
-	go log_out_removed(user_dir, name, C.GoString(credentials), C.GoString(address))
-
-	plan := &removed_account{user_dir: user_dir, username: name, address: C.GoString(address), logs: C.GoString(logs)}
+	plan := &removed_account{user_dir: user_dir, username: name, address: C.GoString(address), logs: C.GoString(logs), all_logs: C.GoString(all_logs)}
+	if plan.has_stored() {
+		*stored = 1
+	}
+	go log_out_removed(user_dir, name, C.GoString(credentials), plan.address)
 	downloaded_media.set_paths(user_dir)
 	media, documents := new_log_links(), new_log_links()
 	if plan.logs != "" {
-		count, bytes := find_log_links(plan.logs, "", media, documents)
+		count, bytes, _ := find_log_links(plan.logs, "", media, documents)
 		if count == 0 {
 			plan.logs = ""
 		}
 		*log_count, *log_bytes = C.int(count), C.longlong(bytes)
 	}
-	others_media, others_documents := new_log_links(), new_log_links()
-	if root := C.GoString(all_logs); root != "" && plan.logs != "" {
-		find_log_links(root, plan.logs, others_media, others_documents)
+	*media_count, *document_count = 0, 0
+	if plan.logs != "" {
+		if others := files_of_others(plan.all_logs, plan.logs); others != nil {
+			plan.media = linked_files(media, others)
+			plan.documents = linked_files(documents, others)
+			// a file linked as either is one
+			for path := range plan.media {
+				delete(plan.documents, path)
+			}
+			*media_count, *media_bytes = C.int(len(plan.media)), C.longlong(total_size(plan.media))
+			*document_count, *document_bytes = C.int(len(plan.documents)), C.longlong(total_size(plan.documents))
+		} else {
+			*media_count, *document_count = -1, -1
+		}
 	}
-	plan.media = linked_files(media, others_media, others_documents)
-	plan.documents = linked_files(documents, others_media, others_documents)
-	// a file linked as either is one
-	for path := range plan.media {
-		delete(plan.documents, path)
-	}
-	*media_count, *media_bytes = C.int(len(plan.media)), C.longlong(total_size(plan.media))
-	*document_count, *document_bytes = C.int(len(plan.documents)), C.longlong(total_size(plan.documents))
 
 	removed_accounts.Lock()
 	defer removed_accounts.Unlock()
@@ -221,11 +339,27 @@ func gowhatsapp_go_wipe_account(token C.int, logs C.int, media C.int, documents 
 	if plan == nil {
 		return C.CString("")
 	}
+	return C.CString(strings.Join(plan.wipe(logs != 0, media != 0, documents != 0), "\n"))
+}
+
+func (plan *removed_account) wipe(logs bool, media bool, documents bool) []string {
 	done := []string{}
-	failed := 0
+	failed, shared := 0, 0
+	var others map[string]bool
+	if (media && len(plan.media) > 0) || (documents && len(plan.documents) > 0) {
+		// asked anew: the question may have been left open for long, the other accounts going on
+		if others = files_of_others(plan.all_logs, plan.logs); others == nil {
+			done = append(done, "None of the files was deleted: another account's logs could not be read, and may show them.")
+			media, documents = false, false
+		}
+	}
 	remove_files := func(files map[string]uint64, one string, many string) {
 		count := 0
 		for path := range files {
+			if others[path] {
+				shared++
+				continue
+			}
 			if err := os.Remove(path); err == nil || os.IsNotExist(err) {
 				count++
 			} else {
@@ -238,31 +372,34 @@ func gowhatsapp_go_wipe_account(token C.int, logs C.int, media C.int, documents 
 		}
 		done = append(done, fmt.Sprintf("%d %s deleted.", count, what))
 	}
-	if logs != 0 && plan.logs != "" {
+	if logs && plan.logs != "" {
 		if err := os.RemoveAll(plan.logs); err != nil {
 			done = append(done, fmt.Sprintf("The logs were not all deleted: %v", err))
 		} else {
 			done = append(done, "The logs deleted.")
 		}
-		// the messages and reactions stored with them, which point into them
-		if db, _, err := open_database(plan.address, plan.user_dir, plan.username, waLog.Noop); err == nil {
-			db.Exec(`DELETE FROM gowhatsapp_reactions WHERE account = $1`, plan.username)
-			db.Exec(`DELETE FROM gowhatsapp_messages WHERE account = $1`, plan.username)
-			db.Close()
-		}
-		os.Remove(filepath.Join(plan.user_dir, plan.username+".json"))
-		os.Remove(filepath.Join(plan.user_dir, plan.username+"-reactions.json"))
 	}
-	if media != 0 {
+	if logs {
+		// the messages and reactions stored with them, which point into them
+		if err := plan.forget_stored(); err != nil {
+			done = append(done, fmt.Sprintf("The messages and reactions stored were not all deleted: %v", err))
+		} else if plan.logs == "" {
+			done = append(done, "The messages and reactions stored deleted.")
+		}
+	}
+	if media {
 		remove_files(plan.media, "picture, video or voice message", "pictures, videos and voice messages")
 	}
-	if documents != 0 {
+	if documents {
 		remove_files(plan.documents, "document or other file", "documents and other files")
+	}
+	if shared > 0 {
+		done = append(done, fmt.Sprintf("%d kept: another account's logs show them now.", shared))
 	}
 	if failed > 0 {
 		done = append(done, fmt.Sprintf("%d could not be deleted.", failed))
 	}
-	return C.CString(strings.Join(done, "\n"))
+	return done
 }
 
 // how long a logout may take, connecting first
@@ -278,13 +415,9 @@ func log_out_removed(user_dir string, username string, credentials string, addre
 	tell := func(text string) {
 		C.gowhatsapp_account_logout_done(C.CString(text))
 	}
-	db, container, err := open_database(address, user_dir, username, waLog.Noop)
-	if err != nil {
-		tell(fmt.Sprintf("%s was not logged out of WhatsApp: %v", username, err))
-		return
+	still_linked := func(reason string) {
+		tell(fmt.Sprintf("%s could not be logged out of WhatsApp (%s). To unlink the device, remove it in the phone app's \"Linked devices\".", username, reason))
 	}
-	defer db.Close()
-
 	creds := strings.Split(credentials, "|")
 	if len(creds) != 2 {
 		return // never linked
@@ -293,10 +426,20 @@ func log_out_removed(user_dir string, username string, credentials string, addre
 	if err != nil {
 		return
 	}
+	db, container, err := open_database(address, user_dir, username, waLog.Noop)
+	if err != nil {
+		still_linked(err.Error())
+		return
+	}
+	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), logout_wait)
 	defer cancel()
 	device, err := container.GetDevice(ctx, jid)
-	if err != nil || device == nil {
+	if err != nil {
+		still_linked(err.Error())
+		return
+	}
+	if device == nil {
 		return // not in the database: logged out already
 	}
 	client := whatsmeow.NewClient(device, waLog.Noop)
@@ -311,7 +454,7 @@ func log_out_removed(user_dir string, username string, credentials string, addre
 	})
 	not_logged_out := func(reason string) {
 		client.Disconnect()
-		tell(fmt.Sprintf("%s could not be logged out of WhatsApp (%s). To unlink the device, remove it in the phone app's \"Linked devices\".", username, reason))
+		still_linked(reason)
 	}
 	if err := client.Connect(); err != nil {
 		not_logged_out(err.Error())
@@ -357,11 +500,11 @@ func open_database(address string, purple_user_dir string, username string, dbLo
 
 	dbLog.Infof("%s connecting to %s", dialect, address)
 	db, err := sql.Open(dialect, address)
-	if max_open_conns > 0 {
-		db.SetMaxOpenConns(max_open_conns)
-	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("Database driver %s is unable to establish connection to %s due to %v.", dialect, address, err)
+	}
+	if max_open_conns > 0 {
+		db.SetMaxOpenConns(max_open_conns)
 	}
 	container := sqlstore.NewWithDB(db, dialect, dbLog)
 	return db, container, nil

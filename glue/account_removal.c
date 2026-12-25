@@ -1,4 +1,5 @@
 #include "gowhatsapp.h"
+#include "constants.h"
 #include "libwhatsmeow.h"
 
 /*
@@ -25,7 +26,8 @@ static char *account_name(PurpleAccount *account) {
  * conversation window does not take one with no account (gray_stuff_out() checks its privacy):
  * they are given a stand-in, an account of the same name, never added to purple's accounts, never
  * connected, as an offline account's are. Their logs are closed first, as a log keeps the account,
- * which is freed; the notice is the last line of their old logs. A stand-in is destroyed with the
+ * which is freed; the notice is the last line of their old logs, nothing being logged after it
+ * unless the user turns that on again. A stand-in is destroyed with the
  * last of its conversations.
  */
 static GList *standins = NULL;
@@ -39,6 +41,8 @@ static PurpleAccount *new_standin(PurpleAccount *account) {
 }
 
 static void keep_conversations(PurpleAccount *account, const char *name) {
+    // what still waits to be logged goes first, while the logs and the account are there
+    gowhatsapp_media_forget_account(account);
     char *escaped = g_markup_escape_text(name, -1);
     char *notice = g_strdup_printf("Your account %s was removed from Pidgin: no more messages come here. This conversation stays open until you close it.", escaped);
     PurpleAccount *standin = NULL;
@@ -51,6 +55,7 @@ static void keep_conversations(PurpleAccount *account, const char *name) {
         g_list_foreach(conv->logs, (GFunc)purple_log_free, NULL);
         g_list_free(conv->logs);
         conv->logs = NULL;
+        purple_conversation_set_logging(conv, FALSE);
         if (standin == NULL) {
             standin = new_standin(account);
         }
@@ -122,7 +127,8 @@ static char *size_text(long long bytes) {
 
 static void add_choice(PurpleRequestFieldGroup *group, const char *id, const char *what, int count, long long bytes) {
     char *size = size_text(bytes);
-    char *label = count > 0 ? g_strdup_printf("%s: %d, %s", what, count, size) : g_strdup_printf("%s: none", what);
+    char *label = count > 0 ? g_strdup_printf("%s: %d, %s", what, count, size) :
+        g_strdup_printf(count < 0 ? "%s: not offered, as another account's logs, which may show them, could not be read" : "%s: none", what);
     PurpleRequestField *field = purple_request_field_bool_new(id, label, FALSE);
     purple_request_field_set_visible(field, TRUE);
     purple_request_field_group_add_field(group, field);
@@ -140,19 +146,25 @@ static void account_removed(PurpleAccount *account, gpointer data) {
     char *chat_logs = purple_log_get_log_dir(PURPLE_LOG_IM, "-", account);
     char *logs = chat_logs != NULL ? g_path_get_dirname(chat_logs) : g_strdup("");
     char *all_logs = g_path_get_dirname(logs); // all accounts' of the protocol, for the files they share
-    int log_count = 0, media_count = 0, document_count = 0;
+    int log_count = 0, stored = 0, media_count = 0, document_count = 0;
     long long log_bytes = 0, media_bytes = 0, document_bytes = 0;
+    // as login takes them
+    const char *credentials = purple_account_get_string(account, GOWHATSAPP_CREDENTIALS_KEY, NULL);
+    if (credentials == NULL) {
+        credentials = purple_account_get_password(account);
+    }
     int token = gowhatsapp_go_account_removed(
         (char *)purple_user_dir(), // cgo does not support const
         (char *)purple_account_get_username(account),
-        (char *)purple_account_get_password(account),
+        (char *)credentials,
         (char *)purple_account_get_string(account, GOWHATSAPP_DATABASE_ADDRESS_OPTION, GOWHATSAPP_DATABASE_ADDRESS_DEFAULT),
         chat_logs != NULL ? logs : "", all_logs,
-        &log_count, &log_bytes, &media_count, &media_bytes, &document_count, &document_bytes);
+        &log_count, &log_bytes, &stored, &media_count, &media_bytes, &document_count, &document_bytes);
     g_free(all_logs);
     g_free(logs);
     g_free(chat_logs);
-    if (log_count + media_count + document_count == 0) {
+    // with no logs, there are no files known of the account's either
+    if (log_count == 0 && !stored) {
         free(gowhatsapp_go_wipe_account(token, FALSE, FALSE, FALSE));
         g_free(name);
         return;
@@ -160,7 +172,11 @@ static void account_removed(PurpleAccount *account, gpointer data) {
     PurpleRequestFields *fields = purple_request_fields_new();
     PurpleRequestFieldGroup *group = purple_request_field_group_new(NULL);
     purple_request_fields_add_group(fields, group);
-    add_choice(group, "logs", "Its message logs, and the messages and reactions stored with them", log_count, log_bytes);
+    if (log_count > 0) {
+        add_choice(group, "logs", "Its message logs, and the messages and reactions stored with them", log_count, log_bytes);
+    } else {
+        purple_request_field_group_add_field(group, purple_request_field_bool_new("logs", "The messages and reactions stored of it; it has no logs", FALSE));
+    }
     add_choice(group, "media", "Pictures, videos and voice messages of its chats", media_count, media_bytes);
     add_choice(group, "documents", "Documents and other files of its chats", document_count, document_bytes);
     char *primary = g_strdup_printf("Delete what is kept here of %s?", name);
