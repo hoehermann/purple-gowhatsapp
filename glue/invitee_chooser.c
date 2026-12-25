@@ -47,9 +47,9 @@ void choose_invitees(PurpleAccount *account, const char *group, const char *type
         asked->data = data;
         asked->destroy = destroy;
         char *title = g_strdup_printf("Add to %s", group);
-        // one found by part of a name only is asked about too: it may not be the one meant
+        // one found by part of a name, or by a name of their own giving, is asked about too: it may not be the one meant
         char *prompt = count > 1 ? g_strdup_printf("More than one person goes by \"%s\": whom to add?", typed)
-                                 : g_strdup_printf("No one goes by \"%s\" exactly: add this one?", typed);
+                                 : g_strdup_printf("No contact is saved as \"%s\" exactly: add this one?", typed);
         gboolean asking = gowhatsapp_pidgin_choose_from_list(title, prompt, labels, details, accounts, count, picked, asked, choosing_done);
         g_free(title);
         g_free(prompt);
@@ -61,7 +61,7 @@ void choose_invitees(PurpleAccount *account, const char *group, const char *type
         }
         g_free(asked);
         char *reason = count > 1 ? g_strdup_printf("More than one user known with name '%s'", typed)
-                                 : g_strdup_printf("No user known with exactly the name '%s'", typed);
+                                 : g_strdup_printf("No contact is saved with exactly the name '%s'", typed);
         refused(reason, data);
         g_free(reason);
     }

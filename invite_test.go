@@ -1,9 +1,12 @@
 package main
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -36,5 +39,63 @@ func TestPhoneDigits(t *testing.T) {
 		if got := phone_digits(text); got != want {
 			t.Errorf("%s: %q", text, got)
 		}
+	}
+}
+
+// Only one saved under the name typed, alone, is added with no question asked
+func TestMatchInvitees(t *testing.T) {
+	number := func(user string) types.JID { return types.NewJID(user, types.DefaultUserServer) }
+	me := types.JID{User: "9", Device: 3, Server: types.DefaultUserServer}
+	handler := &Handler{client: &whatsmeow.Client{Store: &store.Device{ID: &me}}}
+	contacts := map[types.JID]types.ContactInfo{
+		number("1"): {FullName: "Mom", PushName: "Olena"},
+		number("2"): {PushName: "Taras"},
+		number("3"): {FullName: "Ivan Franko", FirstName: "Ivan"},
+		number("4"): {PushName: "Lesia"},
+		number("5"): {FullName: "Lesia"},
+		number("9"): {FullName: "Me", PushName: "Mom"},
+		types.NewJID("6", types.HiddenUserServer): {FullName: "Hidden"},
+	}
+	for _, c := range []struct {
+		typed string
+		found string
+		ask   bool
+	}{
+		{"mom", "1", false},
+		{"Olena", "1", true},
+		{"taras", "2", true},
+		{"Ivan", "3", true},
+		{"Ivan Franko", "3", false},
+		{"Lesia", "4 5", true},
+		{"hidden", "", true},
+		{"nobody", "", true},
+	} {
+		found, ask := handler.match_invitees(contacts, c.typed)
+		users := []string{}
+		for _, one := range found {
+			users = append(users, one.jid.User)
+		}
+		sort.Strings(users)
+		if got := strings.Join(users, " "); got != c.found || ask != c.ask {
+			t.Errorf("%s: found %q, ask %v; want %q, %v", c.typed, got, ask, c.found, c.ask)
+		}
+	}
+}
+
+// A contact known by its number and its LID is one, by its number, with the names of both
+func TestContactsByNumber(t *testing.T) {
+	number, lid, unknown := types.NewJID("1", types.DefaultUserServer), types.NewJID("100", types.HiddenUserServer), types.NewJID("200", types.HiddenUserServer)
+	got := contacts_by_number(map[types.JID]types.ContactInfo{
+		number:  {PushName: "Olena"},
+		lid:     {FullName: "Mom", PushName: "old"},
+		unknown: {PushName: "Hidden"},
+	}, func(jid types.JID) types.JID {
+		if jid == lid {
+			return number
+		}
+		return jid
+	})
+	if len(got) != 2 || got[number].FullName != "Mom" || got[number].PushName != "Olena" || got[unknown].PushName != "Hidden" {
+		t.Errorf("got %v", got)
 	}
 }

@@ -11,7 +11,7 @@ typedef struct {
     char *chat;
     char *typed;
     char *found;
-    gboolean loose;      // found by part of a name only
+    gboolean loose;      // to be asked about, even one alone
     GPtrArray *ids;      // of char *: the IDs of those offered, by index
     GArray *invitees;    // of invitee, pointing into parts
     GPtrArray *parts;    // of gchar **: each found's fields
@@ -52,7 +52,7 @@ static void invite_refused(const char *reason, gpointer data) {
 
 static void invite_chosen(GArray *indices, gpointer data) {
     invite_search *search = data;
-    if (g_list_find(purple_accounts_get_all(), search->account) == NULL || !purple_account_is_connected(search->account)) {
+    if (!gowhatsapp_account_exists(search->account) || !purple_account_is_connected(search->account)) {
         return;
     }
     GString *jids = g_string_new(NULL);
@@ -71,7 +71,7 @@ static void invite_chosen(GArray *indices, gpointer data) {
 // in purple's main loop: those found, less the group's members, offered
 static gboolean invitees_found_main(gpointer data) {
     invite_search *search = data;
-    if (g_list_find(purple_accounts_get_all(), search->account) == NULL || !purple_account_is_connected(search->account)) {
+    if (!gowhatsapp_account_exists(search->account) || !purple_account_is_connected(search->account)) {
         invite_search_free(search);
         return FALSE;
     }

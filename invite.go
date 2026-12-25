@@ -8,6 +8,7 @@ extern void gowhatsapp_invitees_found(PurpleAccount *account, char *chat, char *
 import "C"
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"html"
@@ -88,9 +89,9 @@ func (handler *Handler) invitee_of(jid types.JID, contacts map[types.JID]types.C
 /*
  * Who might be meant by what was typed into Pidgin's "Invite" dialog: one as such, by ID; one
  * found on WhatsApp by phone number; one contact named so exactly, alone; else all contacts whose
- * names have it, in any case. The user is never among them.
+ * names have it, in any case. The user is never among them. Told, too, whether to ask even about
+ * one alone: found by part of a name, or by the name they gave themselves, as anyone may give any.
  */
-// those found, and whether only by part of a name, not as typed
 func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 	typed = strings.TrimSpace(typed)
 	if typed == "" {
@@ -103,9 +104,9 @@ func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 		handler.log.Warnf("Could not get the contacts, to find whom to add: %v", err)
 		contacts = map[types.JID]types.ContactInfo{}
 	}
-	me := handler.client.Store.ID
 	if strings.Contains(typed, "@") {
-		if jid, err := types.ParseJID(typed); err == nil {
+		// of a person, as "Bob@Work" is one of no one
+		if jid, err := types.ParseJID(typed); err == nil && (jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer) {
 			return []invitee{handler.invitee_of(handler.lidToPn(jid, "invite").ToNonAD(), contacts)}, false
 		}
 	}
@@ -117,16 +118,47 @@ func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 		}
 		for _, response := range responses {
 			if response.IsIn {
-				return []invitee{handler.invitee_of(response.JID.ToNonAD(), contacts)}, false
+				return []invitee{handler.invitee_of(handler.lidToPn(response.JID, "invite").ToNonAD(), contacts)}, false
 			}
 		}
 		return nil, false
 	}
-	exact := map[types.JID]bool{}
+	return handler.match_invitees(contacts_by_number(contacts, func(jid types.JID) types.JID { return handler.lidToPn(jid, "invite") }), typed)
+}
+
+/*
+ * The contacts by phone number: one known by a LID too has the names given there where it has
+ * none by its number.
+ */
+func contacts_by_number(contacts map[types.JID]types.ContactInfo, number_of func(types.JID) types.JID) map[types.JID]types.ContactInfo {
+	by_number := map[types.JID]types.ContactInfo{}
+	for _, by_lid := range []bool{false, true} {
+		for jid, contact := range contacts {
+			if (jid.Server == types.HiddenUserServer) != by_lid {
+				continue
+			}
+			number := jid.ToNonAD()
+			if by_lid {
+				number = number_of(jid).ToNonAD()
+			}
+			known := by_number[number]
+			known.FullName = cmp.Or(known.FullName, contact.FullName)
+			known.PushName = cmp.Or(known.PushName, contact.PushName)
+			known.BusinessName = cmp.Or(known.BusinessName, contact.BusinessName)
+			known.FirstName = cmp.Or(known.FirstName, contact.FirstName)
+			by_number[number] = known
+		}
+	}
+	return by_number
+}
+
+// Those of the contacts named as typed, as find_invitees gives them
+func (handler *Handler) match_invitees(contacts map[types.JID]types.ContactInfo, typed string) ([]invitee, bool) {
+	me := handler.client.Store.ID
+	exact := map[types.JID]bool{} // whether so in the user's address book
 	partial := map[types.JID]bool{}
 	wanted := strings.ToLower(typed)
 	for jid, contact := range contacts {
-		jid = handler.lidToPn(jid, "invite").ToNonAD()
 		if jid.Server != types.DefaultUserServer || (me != nil && jid.User == me.User) {
 			continue
 		}
@@ -137,23 +169,26 @@ func (handler *Handler) find_invitees(typed string) ([]invitee, bool) {
 			lower := strings.ToLower(name)
 			// a first name alone is taken as part of a name, as tdlib-purple takes it
 			if lower == wanted && i < 3 {
-				exact[jid] = true
+				exact[jid] = exact[jid] || i == 0
 			}
 			if strings.Contains(lower, wanted) {
 				partial[jid] = true
 			}
 		}
 	}
-	chosen := partial
+	chosen, ask := partial, true
 	if len(exact) == 1 {
 		chosen = exact
+		for _, saved := range exact {
+			ask = !saved
+		}
 	}
 	found := []invitee{}
 	for jid := range chosen {
 		found = append(found, handler.invitee_of(jid, contacts))
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].label < found[j].label })
-	return found, len(exact) != 1
+	return found, ask
 }
 
 /*
@@ -227,15 +262,12 @@ func gowhatsapp_go_add_participants(account *PurpleAccount, chat *C.char, jids *
 		for _, result := range results {
 			if result.Error != 0 {
 				refused := handler.lidToPn(result.JID, "invite").ToNonAD()
-				who := purple_get_alias(handler.account, refused.String())
-				if who == refused.String() {
-					// not in the buddy list: by the contact's name, or the number
-					contacts := map[types.JID]types.ContactInfo{}
-					if contact, err := handler.client.Store.Contacts.GetContact(context.TODO(), refused); err == nil {
-						contacts[refused] = contact
-					}
-					who = handler.invitee_of(refused, contacts).label
+				// by the contact's name, or the number: the buddy list is for purple's main loop only
+				contacts := map[types.JID]types.ContactInfo{}
+				if contact, err := handler.client.Store.Contacts.GetContact(context.TODO(), refused); err == nil {
+					contacts[refused] = contact
 				}
+				who := handler.invitee_of(refused, contacts).label
 				purple_display_system_message(handler.account, chat_jid, true, html.EscapeString(fmt.Sprintf("Cannot add user to group: %s: %s.", who, add_refusal(result.Error))))
 			}
 		}
