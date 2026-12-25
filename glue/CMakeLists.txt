@@ -24,6 +24,8 @@ add_library(${TARGET_NAME} SHARED
     "forward.c"
     "pidgin_edit.c"
     "pidgin_edit.h"
+    "log_time.c"
+    "log_time.h"
 )
 add_dependencies(${TARGET_NAME} libwhatsmeow)
 
