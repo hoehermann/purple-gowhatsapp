@@ -26,6 +26,7 @@ import (
  * that come after it, and never over them.
  */
 var blocklist_queues = map[*Handler][]func(){}
+var blocklist_retries = map[*Handler]bool{} // those to ask for the list again a minute after it was not got
 var blocklist_mutex sync.Mutex
 
 func (handler *Handler) in_blocklist_order(work func()) {
@@ -40,7 +41,7 @@ func (handler *Handler) in_blocklist_order(work func()) {
 		for {
 			blocklist_mutex.Lock()
 			queue := blocklist_queues[handler]
-			if len(queue) == 0 || handlers[handler.account] != handler {
+			if len(queue) == 0 || handler.closed.Load() {
 				// done, or the account signed off: what is left is dropped
 				delete(blocklist_queues, handler)
 				blocklist_mutex.Unlock()
@@ -53,16 +54,30 @@ func (handler *Handler) in_blocklist_order(work func()) {
 	}()
 }
 
+// Asks for the list again after that long: once, however often it was not got meanwhile
+func (handler *Handler) retry_blocklist(after time.Duration) {
+	blocklist_mutex.Lock()
+	defer blocklist_mutex.Unlock()
+	if blocklist_retries[handler] {
+		return
+	}
+	blocklist_retries[handler] = true
+	time.AfterFunc(after, func() {
+		blocklist_mutex.Lock()
+		delete(blocklist_retries, handler)
+		blocklist_mutex.Unlock()
+		if !handler.closed.Load() {
+			handler.in_blocklist_order(handler.sync_blocklist)
+		}
+	})
+}
+
 // Purple's list of those blocked is WhatsApp's from now on; not got, it is asked for again a minute later
 func (handler *Handler) sync_blocklist() {
 	blocklist, err := handler.client.GetBlocklist(context.TODO(), "")
 	if err != nil || blocklist == nil {
 		handler.log.Warnf("Cannot get the list of those blocked, trying again in a minute: %v", err)
-		time.AfterFunc(time.Minute, func() {
-			if handlers[handler.account] == handler {
-				handler.in_blocklist_order(handler.sync_blocklist)
-			}
-		})
+		handler.retry_blocklist(time.Minute)
 		return
 	}
 	jids := make([]string, 0, len(blocklist.Items))
@@ -76,7 +91,17 @@ func (handler *Handler) sync_blocklist() {
 		complete = complete && jid.Server != types.HiddenUserServer
 		jids = append(jids, jid.ToNonAD().String())
 	}
-	purple_set_blocklist(handler.account, jids, complete)
+	if !handler.closed.Load() {
+		purple_set_blocklist(handler.account, jids, complete)
+	}
+}
+
+// Puts one in purple's list or takes them out, unless the account signed off meanwhile: signed on
+// again, its list may be newer (what was passed to purple before that is shown before it, too)
+func (handler *Handler) show_blocked(who string, blocked bool) {
+	if !handler.closed.Load() {
+		purple_set_blocked(handler.account, who, blocked)
+	}
 }
 
 func (handler *Handler) handle_blocklist(evt *events.Blocklist) {
@@ -98,7 +123,7 @@ func (handler *Handler) handle_blocklist(evt *events.Blocklist) {
 			jids = append(jids, jid.ToNonAD().String())
 		}
 		for i, change := range evt.Changes {
-			purple_set_blocked(handler.account, jids[i], change.Action == events.BlocklistChangeActionBlock)
+			handler.show_blocked(jids[i], change.Action == events.BlocklistChangeActionBlock)
 		}
 	})
 }
@@ -121,15 +146,17 @@ func gowhatsapp_go_block(account *PurpleAccount, who *C.char, block C.int) {
 		}
 		if err == nil {
 			// as WhatsApp has it now, whatever a list fetched meanwhile said
-			purple_set_blocked(handler.account, jid.ToNonAD().String(), block != 0)
+			handler.show_blocked(jid.ToNonAD().String(), block != 0)
 		} else {
 			verb := "unblock"
 			if block != 0 {
 				verb = "block"
 			}
 			// told in the log, not in a conversation of the contact's, which it would open; purple's
-			// list, changed by libpurple already, is WhatsApp's again
+			// list, changed by libpurple already, is as it was, and then WhatsApp's again (which alone
+			// would unblock no one, if it has someone whose number is not known)
 			handler.log.Warnf("Unable to %s %s: %v", verb, name, err)
+			handler.show_blocked(name, block == 0)
 			handler.sync_blocklist()
 		}
 	})

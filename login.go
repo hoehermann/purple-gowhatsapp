@@ -255,6 +255,7 @@ func (handler *Handler) prune_devices(deviceJid types.JID) {
  * This is the go part of purple's close() function.
  */
 func (handler *Handler) close(account *PurpleAccount, purple_user_dir string, username string) {
+	handler.closed.Store(true)
 	// tell the background downloader to terminate
 	select {
 	case handler.pictureRequests <- ProfilePictureRequest{}:
