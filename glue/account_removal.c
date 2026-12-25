@@ -76,7 +76,7 @@ static gboolean destroy_unused_standins(gpointer data) {
         }
         s = next;
     }
-    return G_SOURCE_REMOVE;
+    return FALSE;
 }
 
 // a stand-in's conversation closed: the stand-in destroyed once that conversation is gone
@@ -160,7 +160,7 @@ static void account_removed(PurpleAccount *account, gpointer data) {
 
 static gboolean show_logout(gpointer data) {
     show_done("Logged out", data);
-    return G_SOURCE_REMOVE;
+    return FALSE;
 }
 
 // the logout's outcome, from Go's goroutine: shown from the main loop
@@ -178,7 +178,7 @@ static gboolean connect_signals(gpointer plugin) {
     connect_source = 0;
     purple_signal_connect(purple_accounts_get_handle(), "account-removed", plugin, PURPLE_CALLBACK(account_removed), NULL);
     purple_signal_connect(purple_conversations_get_handle(), "deleting-conversation", plugin, PURPLE_CALLBACK(deleting_conversation), NULL);
-    return G_SOURCE_REMOVE;
+    return FALSE;
 }
 
 void gowhatsapp_account_removal_init(PurplePlugin *plugin) {
