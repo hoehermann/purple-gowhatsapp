@@ -1154,7 +1154,19 @@ static char *load_logged_images(const char *html, const char *directory, GArray 
         p = name_end + 1;
     }
     g_string_append(out, p);
-    return g_string_free(out, FALSE);
+    char *shown = g_string_free(out, FALSE);
+    // links in the message, as Pidgin makes them of one shown as it comes: logged as it came
+    char *body = strstr(shown, LOG_HEADER_END);
+    body = body != NULL ? body + strlen(LOG_HEADER_END) : strstr(shown, LOG_TIME_END);
+    if (body != NULL) {
+        char *linked = purple_markup_linkify(body);
+        *body = '\0';
+        char *joined = g_strconcat(shown, linked, NULL);
+        g_free(linked);
+        g_free(shown);
+        shown = joined;
+    }
+    return shown;
 }
 
 // Inserts HTML at the mark, of right gravity, which stays after it
