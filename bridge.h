@@ -26,6 +26,7 @@
     MESSAGE_TYPE(attachment) \
     MESSAGE_TYPE(profile_picture) \
     MESSAGE_TYPE(group) \
+    MESSAGE_TYPE(edit) \
     MESSAGE_TYPE(max) \
 
 #define GENERATE_MESSAGE_ENUM(ENUM) gowhatsapp_message_type_##ENUM,
@@ -65,6 +66,7 @@ struct gowhatsapp_message {
     void *blob; /// binary payload (used for image of pairing QR code PNG and profile pictures)
     size_t blobsize; /// size of binary payload in bytes
     time_t timestamp; /// timestamp the message was sent(?)
+    time_t original_timestamp; /// of an edit: when the message edited was sent (0 if not known)
     char **participants; /// list of participants (for group chats)
     char msgtype; /// message type – see above
     char subtype; /// loglevel, error severity, attachment type or online-state

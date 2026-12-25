@@ -1,5 +1,6 @@
 #include "gowhatsapp.h"
 #include "constants.h"
+#include "pidgin_edit.h"
 
 void gowhatsapp_display_text_message(
     PurpleAccount *account, 
@@ -53,6 +54,8 @@ void gowhatsapp_display_text_message(
         text_with_id = g_strdup(text); // MEMCHECK: released here (see below)
     }
     
+    // Pidgin's window marks where the message is, so that an edit can be written over it; not a notice about it
+    gowhatsapp_pidgin_writing_message(flags & PURPLE_MESSAGE_SYSTEM ? NULL : messageId);
     if (isGroup) {
         gowhatsapp_enter_group_chat(connection, remoteJid, NULL);
         purple_serv_got_chat_in(connection, g_str_hash(remoteJid), senderJid, flags, text_with_id, timestamp);
@@ -72,6 +75,7 @@ void gowhatsapp_display_text_message(
             purple_serv_got_im(connection, remoteJid, text_with_id, flags, timestamp);
         }
     }
+    gowhatsapp_pidgin_writing_message(NULL);
     
     g_free(text_with_id);
 }
