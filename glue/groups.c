@@ -173,10 +173,20 @@ void gowhatsapp_handle_group(PurpleConnection *pc, gowhatsapp_message_t *gwamsg)
                 gowhatsapp_chat_set_participants(conv_chat, gwamsg->participants);
             }
         }
-        // automatically join all chats (if user wants to)
-        if (purple_account_get_bool(gwamsg->account, GOWHATSAPP_AUTO_JOIN_CHAT_OPTION, FALSE)) {
+        // automatically join all chats (if user wants to), but not again as a group known already changes
+        if (gwamsg->subtype == 0 && purple_account_get_bool(gwamsg->account, GOWHATSAPP_AUTO_JOIN_CHAT_OPTION, FALSE)) {
             gowhatsapp_enter_group_chat(pc, gwamsg->remoteJid, gwamsg->participants); 
         }
+    }
+}
+
+/*
+ * Says what changed in a group, in its conversation, if open: a group's changes do not open it.
+ */
+void gowhatsapp_show_group_update(gowhatsapp_message_t *gwamsg) {
+    PurpleConversation *conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, gwamsg->remoteJid, gwamsg->account);
+    if (conv != NULL) {
+        purple_conversation_write(conv, NULL, gwamsg->text, PURPLE_MESSAGE_SYSTEM, gwamsg->timestamp);
     }
 }
 

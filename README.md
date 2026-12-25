@@ -51,8 +51,6 @@ Known issues:
   * If someone adds you to their contacts and sends you the very first message, the message will not be received. WhatsApp Web shows a notice "message has been delayed – check your phone". This notice is not shown by the plug-in.
 * Group Chats:
   * Purple prior to 2.14.0 cannot send files to groups.
-  * No notification when being added to a group (the chat will be entered upon receiving a message).
-  * The list of participants is not updated if a participants leaves the chat (on Pidgin, closing the window and re-entering the chat triggers a refresh).
 * Stickers:
   * A [webp pixbuf loader](https://github.com/aruiz/webp-pixbuf-loader) must be present at runtime.
   * GDK pixbuf headers must be available at build time else presence of loader cannot be checked.
@@ -71,7 +69,6 @@ Other planned features:
 * Display receipts in conversation window.
 * Join group chat via link.
 * View group icon.
-* Gracefully handle group updates.
 * Action to refresh groups.
 * Support [sending mentions](https://github.com/tulir/whatsmeow/discussions/259).
 

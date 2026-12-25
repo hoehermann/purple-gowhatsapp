@@ -231,7 +231,7 @@ func gowhatsapp_go_query_groups(account *PurpleAccount) {
 	handler, ok := handlers[account]
 	if ok {
 		go func() {
-			groups, err := handler.client.GetJoinedGroups(context.TODO())
+			groups, err := handler.query_joined_groups()
 			if err != nil {
 				purple_error(account, fmt.Sprintf("Unable to get list of groups: %#v", err), ERROR_FATAL)
 			} else {
@@ -638,15 +638,45 @@ func purple_set_credentials(account *PurpleAccount, credentials string) {
 }
 
 /*
+ * This will say in a group's conversation, if it is open, what changed in the group.
+ */
+func purple_display_group_update(account *PurpleAccount, remoteJid string, timestamp time.Time, text string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_group_update),
+		remoteJid: C.CString(remoteJid),
+		timestamp: C.time_t(timestamp.Unix()),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(true),
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
  * This will forward group information to purple.
  */
 func purple_update_group(account *PurpleAccount, group *types.GroupInfo) {
+	purple_update_group_info(account, group, false)
+}
+
+/*
+ * Group information, as purple_update_group forwards it; refreshed is information on a group
+ * known already, queried again after it changed, which joins no conversation. What goes is the
+ * latest known of the group, in place of an older answer.
+ */
+func purple_update_group_info(account *PurpleAccount, group *types.GroupInfo, refreshed bool) {
 	if group != nil {
+		group_answers.Lock()
+		defer group_answers.Unlock()
+		group = newest_group(account, group)
 		cmessage := C.struct_gowhatsapp_message{
 			account:   account,
 			msgtype:   C.char(C.gowhatsapp_message_type_group),
 			remoteJid: C.CString(group.JID.ToNonAD().String()),
 			name:      C.CString(group.Name),
+		}
+		if refreshed {
+			cmessage.subtype = 1
 		}
 		cmessage.participants = participants_to_ntcstrarray(group.Participants)
 		C.gowhatsapp_process_message_bridge(cmessage)

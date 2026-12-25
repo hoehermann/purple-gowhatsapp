@@ -98,8 +98,15 @@ func (handler *Handler) eventHandler(rawEvt interface{}) {
 		handler.handle_presence(evt)
 	case *events.ChatPresence:
 		handler.handle_chat_presence(evt)
+	case *events.GroupInfo:
+		handler.handle_group_info(evt)
+	case *events.JoinedGroup:
+		// received when being added to a group directly
+		// NOTE: Spectrum users are not notified if they have been joined to a group. Their XMPP client always needs to join explicitly.
+		handler.handle_joined_group(evt)
 	case *events.Picture:
 		handler.request_profile_picture(evt.JID, "", evt.PictureID)
+		handler.handle_group_picture(evt)
 	case *events.HistorySync:
 		// this happens after initial logon via QR code (after AppStateSyncComplete)
 		if purple_get_bool(handler.account, C.GOWHATSAPP_FETCH_CONTACTS_AFTER_LINKING_OPTION, true) {
@@ -147,11 +154,6 @@ func (handler *Handler) eventHandler(rawEvt interface{}) {
 		// related to calls. ignore silently.
 	case *events.CallTerminate:
 		// related to calls. ignore silently.
-	//case *events.JoinedGroup:
-	// TODO
-	// received when being added to a group directly
-	// NOTE: Spectrum users are not notified if they have been joined to a group. Their XMPP client always needs to join explicitly.
-	// &events.JoinedGroup{Reason:"", GroupInfo:types.GroupInfo{JID:types.JID{User:"REDACTED", Agent:0x0, Device:0x0, Server:"g.us", AD:false}, OwnerJID:types.JID{User:"", Agent:0x0, Device:0x0, Server:"", AD:false}, GroupName:types.GroupName{Name:"Testgruppe", NameSetAt:time.Date(2020, time.July, 18, 22, 14, 30, 0, time.Local), NameSetBy:types.JID{User:"", Agent:0x0, Device:0x0, Server:"", AD:false}}, GroupTopic:types.GroupTopic{Topic:"", TopicID:"", TopicSetAt:time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC), TopicSetBy:types.JID{User:"", Agent:0x0, Device:0x0, Server:"", AD:false}}, GroupLocked:types.GroupLocked{IsLocked:false}, GroupAnnounce:types.GroupAnnounce{IsAnnounce:false, AnnounceVersionID:"REDACTED"}, GroupEphemeral:types.GroupEphemeral{IsEphemeral:false, DisappearingTimer:0x0}, GroupCreated:time.Date(2020, time.July, 18, 22, 14, 30, 0, time.Local), ParticipantVersionID:"REDACTED", Participants:[]types.GroupParticipant{types.GroupParticipant{JID:types.JID{User:"REDACTED", Agent:0x0, Device:0x0, Server:"s.whatsapp.net", AD:false}, IsAdmin:false, IsSuperAdmin:false}, types.GroupParticipant{JID:types.JID{User:"REDACTED", Agent:0x0, Device:0x0, Server:"s.whatsapp.net", AD:false}, IsAdmin:true, IsSuperAdmin:false}}}}
 	case *events.OfflineSyncCompleted:
 	// TODO
 	// no idea what this does
