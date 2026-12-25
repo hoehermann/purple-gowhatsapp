@@ -118,6 +118,17 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
                 gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, 0, gwamsg->messageId);
             }
             break;
+        case gowhatsapp_message_type_deletion:
+            gowhatsapp_show_deletion(gwamsg);
+            break;
+        case gowhatsapp_message_type_reactions:
+            gowhatsapp_show_reactions(gwamsg);
+            break;
+        case gowhatsapp_message_type_edit:
+            if (!gowhatsapp_message_is_old(gwamsg)) {
+                gowhatsapp_show_edit(gwamsg);
+            }
+            break;
         case gowhatsapp_message_type_system:
             gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, PURPLE_MESSAGE_SYSTEM, gwamsg->messageId);
             break;
@@ -140,6 +151,9 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             break;
         case gowhatsapp_message_type_group:
             gowhatsapp_handle_group(pc, gwamsg);
+            break;
+        case gowhatsapp_message_type_info:
+            gowhatsapp_show_info(gwamsg);
             break;
         default:
             purple_debug_info(GOWHATSAPP_NAME, "Handling this message type is not implemented.\n");
