@@ -97,7 +97,7 @@ static guint connect_source = 0;
 static gboolean connect_signals(gpointer plugin) {
     connect_source = 0;
     purple_signal_connect(purple_blist_get_handle(), "blist-node-extended-menu", plugin, PURPLE_CALLBACK(extended_menu), NULL);
-    return G_SOURCE_REMOVE;
+    return FALSE;
 }
 
 void gowhatsapp_info_init(PurplePlugin *plugin) {
