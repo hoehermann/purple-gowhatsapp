@@ -166,6 +166,13 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 		return false
 	}
 	handler.log.Infof("After decomposing, message is „%s“ with %d images.", body_text, len(image_ids))
+	if is_edit, reference, new_text := parse_edit_command(body_text); is_edit {
+		if len(image_ids) > 0 {
+			purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "Unable to edit: an edit cannot add a picture.")
+			return false
+		}
+		return handler.send_edit(recipient, isGroup, reference, new_text)
+	}
 	if len(image_ids) > 1 {
 		purple_display_system_message(handler.account, recipient.ToNonAD().String(), isGroup, "May only sent one image per message.")
 		return false
@@ -218,7 +225,7 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 					ContextInfo: &waE2E.ContextInfo{
 						StanzaID:      &cached_message.ID,
 						Participant:   &participant,
-						QuotedMessage: &cached_message.Message,
+						QuotedMessage: proto.Clone(&cached_message.Message).(*waE2E.Message), // its own copy: an edit of the message quoted changes the cache's, not the quote sent
 					},
 				},
 			}
@@ -235,6 +242,10 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	} else {
 		// inject message back to self to indicate success
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
+			// for purple's echo, written once the sending returns
+			handler.note_sent(send_response.ID)
+		}
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS) {
 			ownJid := handler.client.Store.ID.ToNonAD().String()
 			recipientJid := recipient.ToNonAD().String()
