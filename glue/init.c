@@ -95,6 +95,7 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_links_init(plugin);
     return TRUE;
 }
 

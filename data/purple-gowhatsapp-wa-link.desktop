@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WhatsApp link in libpurple
+Comment=Opens WhatsApp links in Pidgin, Finch or another libpurple program, through purple-gowhatsapp
+Exec=purple-gowhatsapp-wa-link %u
+MimeType=x-scheme-handler/whatsapp;
+NoDisplay=true
+Terminal=false

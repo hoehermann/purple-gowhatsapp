@@ -53,5 +53,10 @@ include(scripts/go.cmake)
 add_subdirectory(glue)
 
 install(DIRECTORY "assets/pixmaps" DESTINATION "${PURPLE_DATA_DIR}" FILES_MATCHING PATTERN "*.png")
+# the desktop's handler of whatsapp: links, handing them to libpurple over D-Bus
+if (UNIX AND NOT APPLE)
+    install(PROGRAMS "data/purple-gowhatsapp-wa-link" DESTINATION bin)
+    install(FILES "data/purple-gowhatsapp-wa-link.desktop" DESTINATION share/applications)
+endif()
 
 include(scripts/cpack.cmake)
