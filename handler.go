@@ -8,6 +8,7 @@ import "C"
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -22,6 +23,7 @@ import (
  */
 type Handler struct {
 	account          *PurpleAccount
+	closed           atomic.Bool // the account signed off: "handlers" is not to be read in the background
 	username         string
 	log              waLog.Logger
 	container        *sqlstore.Container
