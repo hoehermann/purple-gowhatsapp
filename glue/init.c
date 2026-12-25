@@ -21,7 +21,9 @@
   * I still have no idea what I am doing.
   */
 
+#include "invite.h"
 #include "gowhatsapp.h"
+#include "pidgin_edit.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -95,6 +97,8 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_pidgin_edit_init(plugin);
+    gowhatsapp_forward_init(plugin);
     return TRUE;
 }
 
@@ -102,6 +106,8 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_forward_uninit();
+    gowhatsapp_pidgin_edit_uninit();
     return TRUE;
 }
 
@@ -119,6 +125,7 @@ static PurplePluginProtocolInfo prpl_info = {
     .chat_info = gowhatsapp_chat_info,
     .chat_info_defaults = gowhatsapp_chat_info_defaults,
     .join_chat = gowhatsapp_join_chat,
+    .chat_invite = gowhatsapp_chat_invite,
     .get_chat_name = gowhatsapp_get_chat_name,
     .find_blist_chat = gowhatsapp_find_blist_chat,
     .chat_send = gowhatsapp_send_chat,
