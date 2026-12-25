@@ -154,7 +154,8 @@ static void history_shown(PurpleConversation *conv);
  * those received, so that its line can be found again in the log.
  */
 static gboolean writing_message(PurpleAccount *account, const char *who, char **message, PurpleConversation *conv, PurpleMessageFlags flags) {
-    if (is_ours(conv) && writing_id != NULL && *message != NULL && strstr(*message, GOWHATSAPP_LOG_MARKER_START) == NULL) {
+    // a bridge reads the messages as they are: no marker, as for those received (see display_message.c)
+    if (is_ours(conv) && writing_id != NULL && *message != NULL && !purple_account_get_bool(purple_conversation_get_account(conv), GOWHATSAPP_BRIDGE_COMPATIBILITY_OPTION, FALSE) && strstr(*message, GOWHATSAPP_LOG_MARKER_START) == NULL) {
         char *marked = g_strdup_printf("%s" GOWHATSAPP_LOG_MARKER_START "%s" GOWHATSAPP_LOG_MARKER_END, *message, writing_id);
         g_free(*message);
         *message = marked;

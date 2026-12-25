@@ -273,7 +273,9 @@ Have the test group get a message, and send one there; restart Pidgin.
   FROM gowhatsapp_messages ORDER BY sent DESC LIMIT 5"` lists both, each with its log and where its
   line ends there (with a database path or PostgreSQL set in the account, the same query there).
   For a plain-text message `parts` has no text: it is the message without it. A reply keeps the
-  quoted line's text in `parts`.
+  quoted line's text in `parts`. To see that, `SELECT parts FROM gowhatsapp_messages WHERE
+  message_id = '<ID>'`, decoded (`| openssl base64 -d -A | strings`): the plain message's words are
+  not there, the reply's quoted ones are.
 * Our own messages' lines in the log carry their IDs too (`<!--gowhatsapp-message ...-->`).
 * After the restart, the earlier message (no longer in the cache) can still be replied to,
   reacted to, forwarded, and, if ours and recent, edited and deleted: its text is read back from
