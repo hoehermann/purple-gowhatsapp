@@ -1,3 +1,5 @@
+#include <stdlib.h>
+#include <string.h>
 #include "gowhatsapp.h"
 #include "libwhatsmeow.h"
 
@@ -16,7 +18,9 @@ void gowhatsapp_get_info(PurpleConnection *pc, const char *who) {
  */
 void gowhatsapp_show_info(gowhatsapp_message_t *gwamsg) {
     PurpleConnection *pc = purple_account_get_connection(gwamsg->account);
-    if (pc == NULL) {
+    gboolean is_answer = gwamsg->messageId != NULL && gwamsg->messageId[0] != '\0';
+    // an answer to an earlier request, or to one of an earlier connection, is dropped
+    if (pc == NULL || (is_answer && !gowhatsapp_go_info_awaited(gwamsg->account, gwamsg->remoteJid, gwamsg->messageId))) {
         g_free(gwamsg->blob);
         gwamsg->blob = NULL;
         return;
@@ -64,6 +68,26 @@ void gowhatsapp_show_info(gowhatsapp_message_t *gwamsg) {
         // the window holds its own by now
         purple_imgstore_unref_by_id(image_id);
     }
+}
+
+/*
+ * The account's buddies, each its name (JID) and its alias, in turn, ending with a NULL: all to be
+ * freed with free(), as Go does.
+ */
+char **gowhatsapp_blist_aliases(PurpleAccount *account) {
+    GSList *buddies = purple_find_buddies(account, NULL);
+    char **pairs = calloc(2 * g_slist_length(buddies) + 1, sizeof *pairs);
+    int n = 0;
+    for (GSList *b = buddies; b != NULL && pairs != NULL; b = b->next) {
+        const char *name = purple_buddy_get_name(b->data);
+        const char *alias = purple_buddy_get_alias(b->data);
+        if (name != NULL && alias != NULL) {
+            pairs[n++] = strdup(name);
+            pairs[n++] = strdup(alias);
+        }
+    }
+    g_slist_free(buddies);
+    return pairs;
 }
 
 static void chat_get_info(PurpleBlistNode *node, gpointer data) {

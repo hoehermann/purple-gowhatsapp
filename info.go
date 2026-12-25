@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unsafe"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -58,10 +59,10 @@ func (info *info_lines) when(label string, at time.Time) {
 	}
 }
 
-// a member or a person named as the buddy list has them, with their number
-func (handler *Handler) info_name(jid types.JID) string {
+// a member or a person named as the buddy list has them (see buddy_aliases), with their number
+func (handler *Handler) info_name(jid types.JID, aliases map[string]string) string {
 	jid = handler.lidToPn(jid.ToNonAD(), "info")
-	name := purple_get_alias(handler.account, jid.String())
+	name := aliases[jid.String()]
 	number := ""
 	if jid.Server == types.DefaultUserServer {
 		number = "+" + jid.User
@@ -114,8 +115,16 @@ func (handler *Handler) info_picture(jid types.JID, community bool) []byte {
  */
 const info_picture_size = 320
 
+// the biggest picture decoded; WhatsApp's are 640 by 640
+const info_picture_pixels = 20_000_000
+
 // the picture made no bigger than size on its longest side (averaging the pixels it takes in), as JPEG
 func scaled_picture(data []byte, size int) []byte {
+	// decoding takes memory for each pixel the header declares, however small the file
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || int64(config.Width)*int64(config.Height) > info_picture_pixels {
+		return nil
+	}
 	picture, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
@@ -213,7 +222,7 @@ func (handler *Handler) person_info(jid types.JID) (info_lines, []byte) {
 	return info, handler.info_picture(jid, false)
 }
 
-func (handler *Handler) group_info(jid types.JID) (info_lines, []byte) {
+func (handler *Handler) group_info(jid types.JID, aliases map[string]string) (info_lines, []byte) {
 	var info info_lines
 	group, err := handler.client.GetGroupInfo(context.TODO(), jid)
 	if err != nil || group == nil {
@@ -222,18 +231,18 @@ func (handler *Handler) group_info(jid types.JID) (info_lines, []byte) {
 	}
 	info.text("Name", group.Name)
 	if !group.NameSetBy.IsEmpty() {
-		info.text("Named by", handler.info_name(group.NameSetBy))
+		info.text("Named by", handler.info_name(group.NameSetBy, aliases))
 	}
 	if group.Topic != "" && !group.TopicDeleted {
 		info.text("Description", group.Topic)
 		if !group.TopicSetBy.IsEmpty() {
-			info.text("Described by", handler.info_name(group.TopicSetBy))
+			info.text("Described by", handler.info_name(group.TopicSetBy, aliases))
 		}
 		info.when("Described", group.TopicSetAt)
 	}
 	info.when("Created", group.GroupCreated)
 	if !group.OwnerJID.IsEmpty() {
-		info.text("Created by", handler.info_name(group.OwnerJID))
+		info.text("Created by", handler.info_name(group.OwnerJID, aliases))
 	}
 	if group.IsParent {
 		info.text("Kind", "community")
@@ -271,7 +280,7 @@ func (handler *Handler) group_info(jid types.JID) (info_lines, []byte) {
 	}
 	members := []member{}
 	for _, participant := range participants {
-		m := member{name: handler.info_name(participant.JID)}
+		m := member{name: handler.info_name(participant.JID, aliases)}
 		if participant.IsSuperAdmin {
 			m.rank, m.name = 0, m.name+", creator"
 		} else if participant.IsAdmin {
@@ -301,6 +310,66 @@ func (handler *Handler) group_info(jid types.JID) (info_lines, []byte) {
 }
 
 /*
+ * The requests not answered yet, each the latest for its contact or group, and by which connection
+ * it was made: an answer to another, come late, is not shown. Used in purple's thread only.
+ */
+type info_key struct {
+	account *PurpleAccount
+	who     string
+}
+type info_request struct {
+	handler *Handler
+	number  string
+}
+
+var info_requests = map[info_key]info_request{}
+var info_requests_made = 0
+
+func new_info_request(handler *Handler, who string) string {
+	info_requests_made++
+	number := fmt.Sprintf("%d", info_requests_made)
+	info_requests[info_key{handler.account, who}] = info_request{handler, number}
+	return number
+}
+
+// whether the answer to the request is awaited, by the account's connection of now; it is no more
+func take_info_request(current *Handler, account *PurpleAccount, who string, number string) bool {
+	key := info_key{account, who}
+	request, ok := info_requests[key]
+	if !ok || request.number != number {
+		return false
+	}
+	delete(info_requests, key)
+	return current != nil && request.handler == current
+}
+
+//export gowhatsapp_go_info_awaited
+func gowhatsapp_go_info_awaited(account *PurpleAccount, who *C.char, request *C.char) C.int {
+	if take_info_request(handlers[account], account, C.GoString(who), C.GoString(request)) {
+		return 1
+	}
+	return 0
+}
+
+// the names the account's buddies have in the buddy list, by JID: to be read in purple's thread only
+func buddy_aliases(account *PurpleAccount) map[string]string {
+	aliases := map[string]string{}
+	pairs := C.gowhatsapp_blist_aliases(account)
+	if pairs == nil {
+		return aliases
+	}
+	defer C.free(unsafe.Pointer(pairs))
+	for p := pairs; *p != nil; {
+		next := (**C.char)(unsafe.Add(unsafe.Pointer(p), unsafe.Sizeof(*p)))
+		aliases[C.GoString(*p)] = C.GoString(*next)
+		C.free(unsafe.Pointer(*p))
+		C.free(unsafe.Pointer(*next))
+		p = (**C.char)(unsafe.Add(unsafe.Pointer(next), unsafe.Sizeof(*p)))
+	}
+	return aliases
+}
+
+/*
  * Gathers what is known of a contact or a group and passes it to purple, see info_lines.
  */
 //export gowhatsapp_go_get_info
@@ -308,33 +377,39 @@ func gowhatsapp_go_get_info(account *PurpleAccount, who *C.char) {
 	handler, ok := handlers[account]
 	name := C.GoString(who)
 	if !ok || !handler.client.IsConnected() {
-		purple_show_info(account, name, false, "Not to be had\tthe account is not connected", nil)
+		purple_show_info(account, name, "", false, "Not to be had\tthe account is not connected", nil)
 		return
 	}
 	jid, err := parseJID(name)
 	if err != nil {
-		purple_show_info(account, name, false, "Not to be had\t"+html.EscapeString(err.Error()), nil)
+		purple_show_info(account, name, "", false, "Not to be had\t"+html.EscapeString(err.Error()), nil)
 		return
+	}
+	request := new_info_request(handler, name)
+	isGroup := jid.Server == types.GroupServer
+	var aliases map[string]string
+	if isGroup {
+		aliases = buddy_aliases(account)
 	}
 	go func() {
 		var info info_lines
 		var picture []byte
-		isGroup := jid.Server == types.GroupServer
 		if isGroup {
-			info, picture = handler.group_info(jid)
+			info, picture = handler.group_info(jid, aliases)
 		} else {
 			info, picture = handler.person_info(jid)
 		}
-		purple_show_info(account, name, isGroup, strings.Join(info.lines, "\n"), picture)
+		purple_show_info(account, name, request, isGroup, strings.Join(info.lines, "\n"), picture)
 	}()
 }
 
-// passes what is known to purple, see info_lines
-func purple_show_info(account *PurpleAccount, who string, isGroup bool, text string, picture []byte) {
+// passes what is known to purple, see info_lines; the request it answers, or "" to be shown in any case
+func purple_show_info(account *PurpleAccount, who string, request string, isGroup bool, text string, picture []byte) {
 	cmessage := C.struct_gowhatsapp_message{
 		account:   account,
 		msgtype:   C.char(C.gowhatsapp_message_type_info),
 		remoteJid: C.CString(who),
+		messageId: C.CString(request),
 		text:      C.CString(text),
 		isGroup:   bool_to_Cchar(isGroup),
 	}
