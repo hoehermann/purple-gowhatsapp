@@ -27,13 +27,18 @@ static void process_message(gowhatsapp_message_t * gwamsg) {
         return;
     }
     int account_exists = gowhatsapp_account_exists(gwamsg->account);
+    // ignored, a message's blob is freed here, no handler having taken it over (see gowhatsapp_free_message)
     if (account_exists == 0) {
         purple_debug_warning(GOWHATSAPP_NAME, "No account %p. Ignoring message.\n", gwamsg->account);
+        g_free(gwamsg->blob);
+        gwamsg->blob = NULL;
         return;
     }
     PurpleConnection *connection = purple_account_get_connection(gwamsg->account);
     if (connection == NULL) {
         purple_debug_warning(GOWHATSAPP_NAME, "No active connection for account %p. Ignoring message.\n", gwamsg->account);
+        g_free(gwamsg->blob);
+        gwamsg->blob = NULL;
         return;
     }
     gowhatsapp_process_message(gwamsg);

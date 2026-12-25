@@ -26,6 +26,7 @@
     MESSAGE_TYPE(attachment) \
     MESSAGE_TYPE(profile_picture) \
     MESSAGE_TYPE(group) \
+    MESSAGE_TYPE(info) \
     MESSAGE_TYPE(max) \
 
 #define GENERATE_MESSAGE_ENUM(ENUM) gowhatsapp_message_type_##ENUM,
@@ -85,6 +86,9 @@ extern void gowhatsapp_process_message_bridge(gowhatsapp_message_t gwamsg);
 
 // for processing the messages in purple
 extern gboolean process_message_bridge(gpointer data);
+
+// for looking up all of an account's aliases at once
+extern char ** gowhatsapp_blist_aliases(PurpleAccount *account);
 
 // for checking if the account exists before trying to read settings from it
 extern int gowhatsapp_account_exists(PurpleAccount *account);

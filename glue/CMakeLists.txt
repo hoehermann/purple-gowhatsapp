@@ -20,6 +20,7 @@ add_library(${TARGET_NAME} SHARED
     "pixbuf.c"
     "pixbuf.h"
     "commands.c"
+    "info.c"
 )
 add_dependencies(${TARGET_NAME} libwhatsmeow)
 
