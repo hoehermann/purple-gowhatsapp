@@ -8,9 +8,12 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -59,7 +62,12 @@ func gowhatsapp_go_join_invite(account *PurpleAccount, code *C.char) {
 		}
 		name := ""
 		var participants []types.GroupParticipant
-		if group, err := handler.client.GetGroupInfo(context.TODO(), jid); err == nil && group != nil {
+		group, err := handler.client.GetGroupInfo(context.TODO(), jid)
+		if is_join_pending(group, err, handler.client.Store.GetJID(), handler.client.Store.GetLID()) {
+			purple_invite(handler.account, 4, jid.ToNonAD().String(), "", "The group's administrators have been asked to let you in.", nil)
+			return
+		}
+		if err == nil && group != nil {
 			group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group joined by a link")
 			purple_update_group(handler.account, group)
 			name = group.Name
@@ -68,6 +76,27 @@ func gowhatsapp_go_join_invite(account *PurpleAccount, code *C.char) {
 		// the conversation entered has them at once, with no lookup of its own
 		purple_invite(handler.account, 1, jid.ToNonAD().String(), name, "", participants)
 	}()
+}
+
+/*
+ * Whether a group asked to join is only asked: its administrators are to approve it yet. The join
+ * is answered the same either way, but a group's members are told only to those in it.
+ */
+func is_join_pending(group *types.GroupInfo, err error, own ...types.JID) bool {
+	if errors.Is(err, whatsmeow.ErrNotInGroup) {
+		return true
+	}
+	if err != nil || group == nil || len(group.Participants) == 0 {
+		return false
+	}
+	for _, participant := range group.Participants {
+		for _, jid := range []types.JID{participant.JID, participant.PhoneNumber, participant.LID} {
+			if !jid.IsEmpty() && slices.ContainsFunc(own, func(us types.JID) bool { return us.ToNonAD() == jid.ToNonAD() }) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // an invitation looked up, with its group's number of members, told as the message's ID
@@ -91,7 +120,8 @@ func purple_invite_members(account *PurpleAccount, stage int, remoteJid string, 
 /*
  * An invitation's progress, for purple: looked up (0, or 3 if admins approve those joining),
  * asking to join the group, the number of members, if known, as the message's ID; joined (1), its
- * conversation entered, with the participants if known; or failed (2), the text saying why.
+ * conversation entered, with the participants if known; asked to join, awaiting approval (4); or
+ * failed (2), the text saying which and why.
  */
 func purple_invite(account *PurpleAccount, stage int, remoteJid string, name string, text string, participants []types.GroupParticipant) {
 	cmessage := C.struct_gowhatsapp_message{

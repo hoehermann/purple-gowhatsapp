@@ -162,7 +162,7 @@ static void invite_declined(gpointer data, int action) {
 
 /*
  * An invitation's progress: asked about once looked up, its group's conversation entered once
- * joined, or what went wrong told.
+ * joined, or told that it is asked for, or what went wrong.
  */
 void gowhatsapp_handle_invite(PurpleConnection *pc, gowhatsapp_message_t *gwamsg) {
     if (gwamsg->subtype == 0 || gwamsg->subtype == 3) {
@@ -182,6 +182,8 @@ void gowhatsapp_handle_invite(PurpleConnection *pc, gowhatsapp_message_t *gwamsg
     } else if (gwamsg->subtype == 1) {
         // the participants as the join found them: else looked up
         gowhatsapp_enter_group_chat(pc, gwamsg->remoteJid, gwamsg->participants);
+    } else if (gwamsg->subtype == 4) {
+        purple_notify_info(pc, "WhatsApp", "Asked to join the group", gwamsg->text);
     } else {
         purple_notify_error(pc, "WhatsApp", "Cannot follow the link", gwamsg->text);
     }
