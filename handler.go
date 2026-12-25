@@ -30,6 +30,7 @@ type Handler struct {
 	cachedMessages   []CachedMessage                               // for looking up reactions and quotes
 	pictureRequests  chan ProfilePictureRequest
 	httpClient       *http.Client // for executing picture requests
+	user_dir         string       // purple's, where the plug-in keeps its files
 }
 
 /*

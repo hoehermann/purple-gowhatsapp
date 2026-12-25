@@ -45,8 +45,6 @@ func format_location(lm *waE2E.LocationMessage) string {
 	if address := lm.GetAddress(); address != "" {
 		text += "\n" + address
 	}
-	lat, lon := lm.GetDegreesLatitude(), lm.GetDegreesLongitude()
-	text += fmt.Sprintf("\n%f, %f\nhttps://www.openstreetmap.org/?mlat=%f&mlon=%f", lat, lon, lat, lon)
 	if url := lm.GetURL(); url != "" {
 		text += "\n" + url
 	}
@@ -270,17 +268,22 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			}
 		}
 	}
+	// links after the text, as HTML
+	links := ""
 	{
 		if lm := message.GetLocationMessage(); lm != nil {
 			text = format_location(lm)
+			links = location_link(lm)
 		}
 		if cm := message.GetContactMessage(); cm != nil {
 			text = format_contact(cm.GetDisplayName(), cm.GetVcard())
+			links = handler.contact_link(cm.GetDisplayName(), cm.GetVcard(), info.ID, 1)
 		}
 		if cam := message.GetContactsArrayMessage(); cam != nil {
 			contacts := make([]string, 0, len(cam.GetContacts()))
-			for _, cm := range cam.GetContacts() {
+			for i, cm := range cam.GetContacts() {
 				contacts = append(contacts, format_contact(cm.GetDisplayName(), cm.GetVcard()))
+				links += handler.contact_link(cm.GetDisplayName(), cm.GetVcard(), info.ID, i+1)
 			}
 			text = strings.Join(contacts, "\n")
 		}
@@ -335,7 +338,7 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		if isEdit {
 			text = "[EDIT] " + text
 		}
-		text := escape_text(text)
+		text := escape_text(text) + links
 		// note: info.PushName always denotes the sender (not the chat)
 		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
 	}

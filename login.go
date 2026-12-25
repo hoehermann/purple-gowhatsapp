@@ -159,6 +159,7 @@ func login(account *PurpleAccount, purple_user_dir string, username string, cred
 		client:           whatsmeow.NewClient(device, PurpleLogger(account, "Client")),
 		deferredReceipts: make(map[types.JID]map[types.JID][]types.MessageID),
 		pictureRequests:  make(chan ProfilePictureRequest, 1000), // I hope that no user has more than 1000 contacts
+		user_dir:         purple_user_dir,
 	}
 	handlers[account] = &handler
 	handler.LoadCachedMessages(filepath.Join(purple_user_dir, username+".json"))
