@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -60,22 +61,35 @@ func gowhatsapp_go_join_invite(account *PurpleAccount, code *C.char) {
 			purple_invite(handler.account, 2, "", "", fmt.Sprintf("The group cannot be joined: %v", err), nil)
 			return
 		}
-		name := ""
-		var participants []types.GroupParticipant
 		group, err := handler.client.GetGroupInfo(context.TODO(), jid)
+		for try := 1; !is_join_told(group, err) && try < join_lookups; try++ {
+			time.Sleep(join_lookups_pause)
+			group, err = handler.client.GetGroupInfo(context.TODO(), jid)
+		}
+		if !is_join_told(group, err) {
+			// not entered: it may be that the administrators are only asked
+			handler.log.Warnf("Whether group %s is joined is not known: %v", jid, err)
+			purple_invite(handler.account, 4, jid.ToNonAD().String(), "", "WhatsApp does not say yet whether you are in the group, or its administrators are to let you in first. Once you are in, it is in the account's list of rooms.", nil)
+			return
+		}
 		if is_join_pending(group, err, handler.client.Store.GetJID(), handler.client.Store.GetLID()) {
 			purple_invite(handler.account, 4, jid.ToNonAD().String(), "", "The group's administrators have been asked to let you in.", nil)
 			return
 		}
-		if err == nil && group != nil {
-			group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group joined by a link")
-			purple_update_group(handler.account, group)
-			name = group.Name
-			participants = group.Participants
-		}
+		group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group joined by a link")
+		purple_update_group(handler.account, group)
 		// the conversation entered has them at once, with no lookup of its own
-		purple_invite(handler.account, 1, jid.ToNonAD().String(), name, "", participants)
+		purple_invite(handler.account, 1, jid.ToNonAD().String(), group.Name, "", group.Participants)
 	}()
+}
+
+// how often a group just joined is looked up until it is known whether we are in it, and how long apart
+const join_lookups = 3
+const join_lookups_pause = 2 * time.Second
+
+// Whether a lookup tells if we are in the group: it is refused for not being in it, or has the members
+func is_join_told(group *types.GroupInfo, err error) bool {
+	return errors.Is(err, whatsmeow.ErrNotInGroup) || (err == nil && group != nil && len(group.Participants) > 0)
 }
 
 /*
