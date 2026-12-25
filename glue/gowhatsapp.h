@@ -35,6 +35,9 @@ void gowhatsapp_process_message(gowhatsapp_message_t *gwamsg);
 // display_message
 void gowhatsapp_display_text_message(PurpleAccount *account, const gchar * senderJid, const gchar * remoteJid, const gchar * text, const time_t timestamp, const gboolean isGroup, const gboolean isOutgoing, const gchar * name, PurpleMessageFlags flags, const gchar * messageId);
 
+// edit
+void gowhatsapp_show_edit(gowhatsapp_message_t *gwamsg);
+
 // message_filtering
 gboolean gowhatsapp_append_message_id_if_not_exists(PurpleAccount *account, char *message_id);
 gboolean gowhatsapp_message_is_new_enough(PurpleAccount *account, const time_t ts);
@@ -97,7 +100,11 @@ enum gowhatsapp_command {
     GOWHATSAPP_COMMAND_CONTACTS,
     GOWHATSAPP_COMMAND_PARTICIPANTS,
     GOWHATSAPP_COMMAND_PRESENCE,
-    GOWHATSAPP_COMMAND_LOGOUT
+    GOWHATSAPP_COMMAND_LOGOUT,
+    GOWHATSAPP_COMMAND_MUTE,
+    GOWHATSAPP_COMMAND_UNMUTE
 };
 enum gowhatsapp_command is_command(const char *message);
 int execute_command(PurpleConnection *pc, const gchar *message, const gchar *who, PurpleConversation *conv);
+void gowhatsapp_mute_commands_init(void);
+void gowhatsapp_mute_commands_uninit(void);

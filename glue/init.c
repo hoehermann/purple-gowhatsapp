@@ -22,6 +22,9 @@
   */
 
 #include "gowhatsapp.h"
+#include "pidgin_edit.h"
+#include "pidgin_tray.h"
+#include "pidgin_member_menu.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -95,6 +98,10 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_pidgin_edit_init(plugin);
+    gowhatsapp_pidgin_tray_init(plugin);
+    gowhatsapp_pidgin_member_menu_init(plugin);
+    gowhatsapp_mute_commands_init();
     return TRUE;
 }
 
@@ -102,6 +109,10 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_pidgin_edit_uninit();
+    gowhatsapp_pidgin_tray_uninit();
+    gowhatsapp_pidgin_member_menu_uninit();
+    gowhatsapp_mute_commands_uninit();
     return TRUE;
 }
 

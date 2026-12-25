@@ -74,6 +74,9 @@ endif()
 # partly taken from https://github.com/mutse/go-cmake
 set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/bridge.go
+  ${CMAKE_SOURCE_DIR}/chat_muted.go
+  ${CMAKE_SOURCE_DIR}/mentions.go
+  ${CMAKE_SOURCE_DIR}/member_id.go
   ${CMAKE_SOURCE_DIR}/login.go
   ${CMAKE_SOURCE_DIR}/handler.go
   ${CMAKE_SOURCE_DIR}/send_message.go
@@ -86,6 +89,7 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/profile.go
   ${CMAKE_SOURCE_DIR}/send_file_checks.go
   ${CMAKE_SOURCE_DIR}/message_cache.go
+  ${CMAKE_SOURCE_DIR}/edit_message.go
   ${CMAKE_SOURCE_DIR}/groups.go
   ${CMAKE_SOURCE_DIR}/bridge.c
   ${CMAKE_SOURCE_DIR}/bridge.h
