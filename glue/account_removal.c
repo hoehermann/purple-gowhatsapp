@@ -106,7 +106,7 @@ static void wipe_declined(gpointer data, PurpleRequestFields *fields) {
 }
 
 static void add_choice(PurpleRequestFieldGroup *group, const char *id, const char *what, int count, long long bytes) {
-    char *size = g_format_size(bytes);
+    char *size = purple_str_size_to_units(bytes);
     char *label = count > 0 ? g_strdup_printf("%s: %d, %s", what, count, size) : g_strdup_printf("%s: none", what);
     PurpleRequestField *field = purple_request_field_bool_new(id, label, FALSE);
     purple_request_field_set_visible(field, TRUE);
