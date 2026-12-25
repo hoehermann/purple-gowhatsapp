@@ -10,10 +10,11 @@ Dependencies:
 * gcc (9.2.0 or newer)
 * libgdk-pixbuf-2.0 (optional)
 * libopusfile (optional)
+* Pidgin's headers (optional, for what is shown in Pidgin's own windows: edited messages, alerts of groups' messages)
 
 For Ubuntu, or Debian compliant Linux flavors, use the apt package manager to install these dependencies first:
 
-    sudo apt install libpurple-dev pkg-config cmake make gcc libgdk-pixbuf2.0-dev libopusfile-dev
+    sudo apt install libpurple-dev pkg-config cmake make gcc libgdk-pixbuf2.0-dev libopusfile-dev pidgin-dev
 
 In case your distribution is fairly recent or rolling, you can use the go compiler shipped with your distribution (e.g. Arch Linux). All others need to obtain the current version from https://golang.org/dl/.
 

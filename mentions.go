@@ -6,15 +6,18 @@ package main
 import "C"
 
 import (
+	"maps"
 	"sync"
+	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 /*
  * The group messages that mention the user, or answer one of the user's: as the sender's app lists
- * them, for Pidgin to take each for one naming the user. Asked for once each, as shown. By account:
- * two of them may be in one group, and get the same message, by the same ID.
+ * them, for Pidgin to take each for one naming the user. Asked for once each, as shown, with when
+ * it came: one never shown, as too old or as its file was declined, is forgotten after a day. By
+ * account: two of them may be in one group, and get the same message, by the same ID.
  */
 type mention struct {
 	account *PurpleAccount
@@ -23,8 +26,8 @@ type mention struct {
 
 var mentioning = struct {
 	sync.Mutex
-	ids map[mention]bool
-}{ids: map[mention]bool{}}
+	ids map[mention]time.Time
+}{ids: map[mention]time.Time{}}
 
 // the context of whichever kind the message is, telling what it mentions and answers
 func message_context(message *waE2E.Message) *waE2E.ContextInfo {
@@ -32,9 +35,14 @@ func message_context(message *waE2E.Message) *waE2E.ContextInfo {
 		message.GetExtendedTextMessage().GetContextInfo(),
 		message.GetImageMessage().GetContextInfo(),
 		message.GetVideoMessage().GetContextInfo(),
+		message.GetPtvMessage().GetContextInfo(),
 		message.GetAudioMessage().GetContextInfo(),
 		message.GetDocumentMessage().GetContextInfo(),
 		message.GetStickerMessage().GetContextInfo(),
+		message.GetContactMessage().GetContextInfo(),
+		message.GetContactsArrayMessage().GetContextInfo(),
+		message.GetLocationMessage().GetContextInfo(),
+		message.GetLiveLocationMessage().GetContextInfo(),
 	} {
 		if ci != nil {
 			return ci
@@ -74,8 +82,10 @@ func (handler *Handler) mentions_me(message *waE2E.Message) bool {
 
 func remember_mentioning(account *PurpleAccount, id string) {
 	mentioning.Lock()
-	mentioning.ids[mention{account, id}] = true
-	mentioning.Unlock()
+	defer mentioning.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(mentioning.ids, func(_ mention, came time.Time) bool { return now.Sub(came) > 24*time.Hour })
+	mentioning.ids[mention{account, id}] = now
 }
 
 // whether the message was remembered, for that account; no longer after
@@ -83,7 +93,7 @@ func take_mentioning(account *PurpleAccount, id string) bool {
 	mentioning.Lock()
 	defer mentioning.Unlock()
 	key := mention{account, id}
-	remembered := mentioning.ids[key]
+	_, remembered := mentioning.ids[key]
 	delete(mentioning.ids, key)
 	return remembered
 }

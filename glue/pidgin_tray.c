@@ -89,6 +89,16 @@ static void set_sounds(PurpleAccount *account, const char *name, sounds_choice c
     if (node == NULL && gtkconv == NULL) {
         return;
     }
+    // in the buddy list since it was opened: what was kept in the conversation goes there with it
+    if (node != NULL && gtkconv != NULL && purple_conversation_get_data(conv, MUTE_SET_KEY) != NULL) {
+        if (get_mark(node, conv, MUTE_SET_KEY) == 0) {
+            set_mark(node, conv, MUTE_SET_KEY, get_mark(NULL, conv, MUTE_SET_KEY));
+            set_mark(node, conv, MUTE_LOCAL_KEY, get_mark(NULL, conv, MUTE_LOCAL_KEY));
+            purple_blist_node_set_bool(node, "gtk-mute-sound", !gtkconv->make_sound);
+        }
+        set_mark(NULL, conv, MUTE_SET_KEY, 0);
+        set_mark(NULL, conv, MUTE_LOCAL_KEY, 0);
+    }
     gboolean muted = node != NULL ? purple_blist_node_get_bool(node, "gtk-mute-sound") : !gtkconv->make_sound;
     gboolean local = choice != SOUNDS_PHONE && is_set_in_pidgin(node, conv, muted);
     if (choice == SOUNDS_OFF || choice == SOUNDS_ON) {
@@ -129,8 +139,8 @@ static gboolean receiving_chat_msg(PurpleAccount *account, char **sender, char *
         return FALSE;
     }
     set_sounds(account, purple_conversation_get_name(conv), SOUNDS_KEEP);
-    // not for one fetched afterwards, as Pidgin plays none for those either
-    if ((*flags & PURPLE_MESSAGE_NICK) && !(*flags & (PURPLE_MESSAGE_DELAYED | PURPLE_MESSAGE_NOTIFY)) && !gtkconv->make_sound &&
+    // not for one fetched afterwards, nor of a member ignored, as Pidgin plays none for those either
+    if ((*flags & PURPLE_MESSAGE_NICK) && !purple_conv_chat_is_user_ignored(purple_conversation_get_chat_data(conv), *sender) && !(*flags & (PURPLE_MESSAGE_DELAYED | PURPLE_MESSAGE_NOTIFY)) && !gtkconv->make_sound &&
         !(purple_conversation_has_focus(conv) && !purple_prefs_get_bool(PIDGIN_PREFS_ROOT "/sound/conv_focus"))) {
         purple_sound_play_event(PURPLE_SOUND_CHAT_NICK, account);
     }
@@ -147,6 +157,8 @@ static void conversation_updated(PurpleConversation *conv, PurpleConvUpdateType 
         return;
     }
     gtkconv->unseen_state = PIDGIN_UNSEEN_NICK;
+    // as Pidgin tells other plug-ins
+    purple_conversation_set_data(conv, "unseen-state", GINT_TO_POINTER(PIDGIN_UNSEEN_NICK));
     purple_conversation_update(conv, PURPLE_CONV_UPDATE_UNSEEN);
 }
 
