@@ -1152,7 +1152,8 @@ static GPtrArray *logged_lines(const char *content) {
         const char *time_start = *line != NULL ? strstr(*line, LOG_TIME_START) : NULL;
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         gboolean timed = time_start != NULL && time_start - *line <= 40 && time_end != NULL;
-        gboolean document_end = *line == NULL || g_str_has_prefix(*line, "</p>") || g_str_has_prefix(*line, "</body>") || g_str_has_prefix(*line, "</html>");
+        // or nothing after the last line's end, in a log still written to
+        gboolean document_end = *line == NULL || (**line == '\0' && line[1] == NULL) || g_str_has_prefix(*line, "</p>") || g_str_has_prefix(*line, "</body>") || g_str_has_prefix(*line, "</html>");
         if (entry != NULL && !timed && !document_end) {
             // the message's next line
             g_string_append_printf(entry, "<br>%s", *line);
@@ -1216,7 +1217,19 @@ static char *load_logged_images(const char *html, const char *directory, GArray 
         p = name_end + 1;
     }
     g_string_append(out, p);
-    return g_string_free(out, FALSE);
+    char *shown = g_string_free(out, FALSE);
+    // links in the message, as Pidgin makes them of one shown as it comes: logged as it came
+    char *body = strstr(shown, LOG_HEADER_END);
+    body = body != NULL ? body + strlen(LOG_HEADER_END) : strstr(shown, LOG_TIME_END);
+    if (body != NULL) {
+        char *linked = purple_markup_linkify(body);
+        *body = '\0';
+        char *joined = g_strconcat(shown, linked, NULL);
+        g_free(linked);
+        g_free(shown);
+        shown = joined;
+    }
+    return shown;
 }
 
 // Inserts HTML at the mark, of right gravity, which stays after it
@@ -1496,6 +1509,16 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
 
 // The lines, newest first, written at the mark, oldest first, line breaks between
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
+    if (break_after_last && lines->len > 0) {
+        // written first: a sender's name right before another in the same color would be one with
+        // it, and the text that goes in between them would take the color too
+        GtkTextIter where;
+        insert_at(imhtml, at, "<br>");
+        p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &where, at);
+        p_gtk_text_iter_backward_char(&where);
+        p_gtk_text_buffer_move_mark(imhtml->text_buffer, at, &where);
+        break_after_last = FALSE;
+    }
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
     for (guint n = 0; n < lines->len; n++) {
@@ -1854,8 +1877,8 @@ static gboolean history_hides(PurpleConversation *conv, PurpleMessageFlags flags
     if (state == NULL || !state->stops_short) {
         return FALSE;
     }
-    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html") || !newest_log_readable(conv)) {
-        // not to be read back (the newest log not to be read, say): shown as it comes, the view kept
+    if ((flags & PURPLE_MESSAGE_NO_LOG) || !purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html") || !newest_log_readable(conv)) {
+        // not to be read back (a notice not logged, or the newest log not to be read, say): shown as it comes, the view kept
         return FALSE;
     }
     // one sent from the phone leaves the tab where it is
@@ -1951,7 +1974,8 @@ static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversat
         const taken_line *newest = g_ptr_array_index(lines, 0);
         set_place(&state->live, newest->place.path, newest->place.line + 1);
     } else {
-        set_place(&state->live, after.path, after.line);
+        // nothing in it yet, or not to be read now: all that it will have
+        set_place(&state->live, after.path, 0);
     }
     g_free(after.path);
     GtkTextIter end;
@@ -2047,10 +2071,22 @@ typedef struct {
     GtkWidget *notebook;
     GtkWidget *texts[INFO_TABS];
     gboolean filled[INFO_TABS];
+    gboolean asking; // the first tab is filled with the question only
     struct info_reading *reading[INFO_TABS]; // the logs being read for a tab, if they are
 } info_window;
 
 static GHashTable *info_windows = NULL; // of info_window, by account and conversation
+
+// whether a line has a link to the web, given as one or as it was typed: logged as it came
+static gboolean has_links(const char *html) {
+    if (purple_strcasestr(html, "http") == NULL && purple_strcasestr(html, "www.") == NULL) {
+        return FALSE;
+    }
+    char *linked = purple_markup_linkify(html);
+    gboolean found = purple_strcasestr(linked, "href=\"http://") != NULL || purple_strcasestr(linked, "href=\"https://") != NULL;
+    g_free(linked);
+    return found;
+}
 
 // the kinds a logged line is of, a bit for each: its media link's type, written first in the
 // link's text ("image/jpeg, ..."), or after a document's name ("6D.pdf, application/pdf, ...")
@@ -2094,7 +2130,7 @@ static int line_kinds(const char *html) {
         }
         g_free(extension);
     }
-    if (strstr(html, "href=\"http://") != NULL || strstr(html, "href=\"https://") != NULL) {
+    if (has_links(html)) {
         kinds |= 1 << INFO_LINKS;
     }
     return kinds;
@@ -2116,7 +2152,7 @@ struct info_reading {
     guint source;
 };
 
-#define INFO_READING_SLICE_US 50000 // so long at a time, for the window to keep answering
+#define INFO_READING_SLICE 0.05 // so many seconds at a time, for the window to keep answering
 
 static void free_reading(struct info_reading *reading) {
     if (reading->source != 0) {
@@ -2245,14 +2281,16 @@ static void read_info_log(struct info_reading *reading, const char *path) {
 
 static gboolean read_info_logs(gpointer data) {
     struct info_reading *reading = data;
-    gint64 until = g_get_monotonic_time() + INFO_READING_SLICE_US;
-    while (reading->next > 0 && !reading->more && g_get_monotonic_time() < until) {
+    // GLib 2.24, as bundled for Windows, has no g_get_monotonic_time
+    GTimer *timer = g_timer_new();
+    while (reading->next > 0 && !reading->more && g_timer_elapsed(timer, NULL) < INFO_READING_SLICE) {
         reading->next--;
         read_info_log(reading, g_ptr_array_index(reading->paths, reading->next));
     }
+    g_timer_destroy(timer);
     if (reading->next > 0 && !reading->more) {
         show_reading(reading);
-        return G_SOURCE_CONTINUE;
+        return TRUE;
     }
     reading->source = 0;
     GString *html = reading->html;
@@ -2264,14 +2302,24 @@ static gboolean read_info_logs(gpointer data) {
     GtkIMHtml *imhtml = (GtkIMHtml *)reading->window->texts[reading->tab];
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
     // at its top, the newest: not scrolled to the end, as GtkIMHtml does an empty one written to
-    p_gtk_imhtml_append_text_with_images(imhtml, html->str, GTK_IMHTML_NO_SCROLL, NULL);
+    // nor with the comments, which have the messages' IDs for the logs, and which it would show
+    p_gtk_imhtml_append_text_with_images(imhtml, html->str, GTK_IMHTML_NO_SCROLL | GTK_IMHTML_NO_COMMENTS, NULL);
     // GtkIMHtml holds its own references by now
     for (guint i = 0; i < reading->image_ids->len; i++) {
         purple_imgstore_unref_by_id(g_array_index(reading->image_ids, int, i));
     }
     g_array_set_size(reading->image_ids, 0);
     free_reading(reading);
-    return G_SOURCE_REMOVE;
+    return FALSE;
+}
+
+// Said in the first tab, which asks again when chosen once connected
+static void info_not_connected(info_window *window) {
+    window->filled[INFO_ABOUT] = FALSE;
+    window->asking = FALSE;
+    GtkIMHtml *imhtml = (GtkIMHtml *)window->texts[INFO_ABOUT];
+    p_gtk_imhtml_delete(imhtml, NULL, NULL);
+    p_gtk_imhtml_append_text_with_images(imhtml, "<i>The account is not connected: chosen again once it is, this asks WhatsApp.</i>", GTK_IMHTML_NO_SCROLL, NULL);
 }
 
 static void fill_info_tab(info_window *window, int tab) {
@@ -2281,16 +2329,15 @@ static void fill_info_tab(info_window *window, int tab) {
     window->filled[tab] = TRUE;
     GtkIMHtml *imhtml = (GtkIMHtml *)window->texts[tab];
     if (tab == INFO_ABOUT && !purple_account_is_connected(window->account)) {
-        // no answer would come: said here, and asked again when chosen once connected
-        window->filled[tab] = FALSE;
-        p_gtk_imhtml_delete(imhtml, NULL, NULL);
-        p_gtk_imhtml_append_text_with_images(imhtml, "<i>The account is not connected: chosen again once it is, this asks WhatsApp.</i>", GTK_IMHTML_NO_SCROLL, NULL);
+        // no answer would come
+        info_not_connected(window);
         return;
     }
     if (tab == INFO_ABOUT) {
         // the answer comes later, see gowhatsapp_pidgin_info_answer
         p_gtk_imhtml_delete(imhtml, NULL, NULL);
         p_gtk_imhtml_append_text_with_images(imhtml, "<i>Asking WhatsApp\xe2\x80\xa6</i>", GTK_IMHTML_NO_SCROLL, NULL);
+        window->asking = TRUE;
         gowhatsapp_go_get_info(window->account, window->name);
         return;
     }
@@ -2373,6 +2420,8 @@ static gboolean open_info_window(PurpleAccount *account, const char *name, gbool
     info_window *open = g_hash_table_lookup(info_windows, key);
     if (open != NULL) {
         p_gtk_notebook_set_current_page((GtkNotebook *)open->notebook, tab);
+        // at that tab already, it is not switched to
+        fill_info_tab(open, tab);
         p_gtk_window_present((GtkWindow *)open->window);
         g_free(key);
         return TRUE;
@@ -2440,6 +2489,7 @@ gboolean gowhatsapp_pidgin_info_answer(PurpleAccount *account, const char *name,
         // asked for by a window closed since: not shown in another
         return info_windows_available;
     }
+    window->asking = FALSE;
     GtkIMHtml *imhtml = (GtkIMHtml *)window->texts[INFO_ABOUT];
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
     p_gtk_imhtml_append_text_with_images(imhtml, html, GTK_IMHTML_NO_SCROLL, NULL);
@@ -2489,6 +2539,21 @@ static void account_destroying(PurpleAccount *account, gpointer data) {
         if (window->account == account) {
             // its handler takes it out of the table and frees it
             p_gtk_widget_destroy(window->window);
+        }
+    }
+    g_list_free(windows);
+}
+
+// what was asked when the account disconnects gets no answer
+static void info_signed_off(PurpleConnection *pc, gpointer data) {
+    if (info_windows == NULL) {
+        return;
+    }
+    GList *windows = g_hash_table_get_values(info_windows);
+    for (GList *w = windows; w != NULL; w = w->next) {
+        info_window *window = w->data;
+        if (window->asking && window->account == purple_connection_get_account(pc)) {
+            info_not_connected(window);
         }
     }
     g_list_free(windows);
@@ -2743,6 +2808,7 @@ static gboolean connect_signals(gpointer plugin) {
         // libpurple's, as it emits it (purple_conversation_get_extended_menu), not Pidgin's
         purple_signal_connect(purple_conversations_get_handle(), "conversation-extended-menu", plugin, PURPLE_CALLBACK(conversation_media_menu), NULL);
         purple_signal_connect(purple_accounts_get_handle(), "account-destroying", plugin, PURPLE_CALLBACK(account_destroying), NULL);
+        purple_signal_connect(purple_connections_get_handle(), "signed-off", plugin, PURPLE_CALLBACK(info_signed_off), NULL);
     }
     popup_signal = g_signal_lookup("populate-popup", p_gtk_text_view_get_type());
     popup_hook = popup_signal ? g_signal_add_emission_hook(popup_signal, 0, populating_popup, NULL, NULL) : 0;

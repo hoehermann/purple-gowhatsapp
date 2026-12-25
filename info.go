@@ -16,6 +16,7 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -85,13 +86,30 @@ func (handler *Handler) is_own_jid(jid types.JID) bool {
 	return own != nil && jid.ToNonAD().User == own.User && jid.Server == own.Server
 }
 
+// a client going through the account's proxy, if it has one, as the connection to WhatsApp does
+func info_http_client(proxy_address string) (*http.Client, error) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if proxy_address != "" {
+		proxy, err := url.Parse(proxy_address)
+		if err != nil {
+			return nil, err
+		}
+		// for one picture: no connection is kept
+		client.Transport = &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+	}
+	return client, nil
+}
+
 // the picture, scaled down to info_picture_size, or nothing
 func (handler *Handler) info_picture(jid types.JID, community bool) []byte {
 	ppi, err := handler.client.GetProfilePictureInfo(context.TODO(), jid, &whatsmeow.GetProfilePictureParams{Preview: false, IsCommunity: community})
 	if err != nil || ppi == nil || ppi.URL == "" {
 		return nil
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client, err := info_http_client(handler.proxy_address)
+	if err != nil {
+		return nil
+	}
 	resp, err := client.Get(ppi.URL)
 	if err != nil {
 		return nil

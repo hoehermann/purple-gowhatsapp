@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -61,5 +63,32 @@ func TestInfoLines(t *testing.T) {
 		if info.lines[i] != want[i] {
 			t.Errorf("line %d: got %q, want %q", i, info.lines[i], want[i])
 		}
+	}
+}
+
+// the picture is asked of the account's proxy, not of its site
+func TestInfoHttpClient(t *testing.T) {
+	asked := ""
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.String()
+	}))
+	defer proxy.Close()
+	client, err := info_http_client(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get("http://picture.invalid/a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if asked != "http://picture.invalid/a.jpg" {
+		t.Errorf("the proxy was asked for %q", asked)
+	}
+	if client, err := info_http_client(""); err != nil || client.Transport != nil {
+		t.Errorf("no proxy: %v, %v", client, err)
+	}
+	if _, err := info_http_client("socks5://user:%zz@host:1080"); err == nil {
+		t.Error("a proxy not understood: the picture would be asked for without it")
 	}
 }

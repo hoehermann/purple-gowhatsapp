@@ -104,7 +104,6 @@ time_t gowhatsapp_logged_time(const char *path, const char *line) {
     if (rest != NULL && offset != PURPLE_NO_TZ_OFF) {
         int year = begun.tm_year + 1900, month = begun.tm_mon + 1, day = begun.tm_mday;
         int hour = begun.tm_hour, minute = begun.tm_min, second = begun.tm_sec;
-        GTimeZone *zone = g_time_zone_new_offset(offset);
         const char *time_start = strstr(line, LOG_TIME_START);
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         int h = hour, m = minute, s = second;
@@ -120,17 +119,17 @@ time_t gowhatsapp_logged_time(const char *path, const char *line) {
             day = g_date_get_day(date);
         }
         g_date_free(date);
-        GDateTime *at = g_date_time_new(zone, year, month, day, h, m, s);
-        if (at != NULL) {
-            when = g_date_time_to_unix(at);
-            if (!dated && hour * 3600 + minute * 60 + second - (h * 3600 + m * 60 + s) > 12 * 3600) {
-                // past midnight, in a log begun the day before (a little before the log's opening
-                // is a message come late, the log opened as it came)
+        if (g_date_valid_dmy(day, month, year)) {
+            // by hand, for GLib 2.24, as the Windows build has it: 719163 is January 1, 1970
+            GDate *written = g_date_new_dmy(day, month, year);
+            when = ((time_t)g_date_get_julian(written) - 719163) * 24 * 3600 + h * 3600 + m * 60 + s - offset;
+            g_date_free(written);
+            if (!dated && hour * 3600 + minute * 60 + second - (h * 3600 + m * 60 + s) > 20 * 60) {
+                // past midnight, in a log begun the day before: libpurple gives the date with a
+                // time over 20 minutes old, so a message come late is no earlier than that
                 when += 24 * 3600;
             }
-            g_date_time_unref(at);
         }
-        g_time_zone_unref(zone);
     }
     g_free(base);
     return when;
