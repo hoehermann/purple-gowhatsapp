@@ -2231,7 +2231,8 @@ static gboolean read_info_logs(gpointer data) {
     GtkIMHtml *imhtml = (GtkIMHtml *)reading->window->texts[reading->tab];
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
     // at its top, the newest: not scrolled to the end, as GtkIMHtml does an empty one written to
-    p_gtk_imhtml_append_text_with_images(imhtml, html->str, GTK_IMHTML_NO_SCROLL, NULL);
+    // nor with the comments, which have the messages' IDs for the logs, and which it would show
+    p_gtk_imhtml_append_text_with_images(imhtml, html->str, GTK_IMHTML_NO_SCROLL | GTK_IMHTML_NO_COMMENTS, NULL);
     // GtkIMHtml holds its own references by now
     for (guint i = 0; i < reading->image_ids->len; i++) {
         purple_imgstore_unref_by_id(g_array_index(reading->image_ids, int, i));
