@@ -161,6 +161,7 @@ func login(account *PurpleAccount, purple_user_dir string, username string, cred
 		pictureRequests:  make(chan ProfilePictureRequest, 1000), // I hope that no user has more than 1000 contacts
 	}
 	handlers[account] = &handler
+	downloaded_media.set_directory(purple_user_dir, account, purple_get_int(account, C.GOWHATSAPP_MEDIA_CACHE_DAYS_OPTION, int(C.GOWHATSAPP_MEDIA_CACHE_DAYS_DEFAULT)))
 	handler.LoadCachedMessages(filepath.Join(purple_user_dir, username+".json"))
 	handler.client.AddEventHandler(handler.eventHandler)
 

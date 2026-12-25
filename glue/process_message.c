@@ -133,6 +133,12 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
         case gowhatsapp_message_type_attachment:
             if (!gowhatsapp_message_is_old(gwamsg)) {
                 gowhatsapp_handle_attachment(gwamsg);
+            } else {
+                if (gwamsg->download_handle) {
+                    gowhatsapp_go_delete_handle(gwamsg->download_handle);
+                    gwamsg->download_handle = 0;
+                }
+                g_free(gwamsg->blob); // the thumbnail
             }
             break;
         case gowhatsapp_message_type_profile_picture:
@@ -140,6 +146,16 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             break;
         case gowhatsapp_message_type_group:
             gowhatsapp_handle_group(pc, gwamsg);
+            break;
+        case gowhatsapp_message_type_media:
+            gowhatsapp_media_fetched(gwamsg);
+            break;
+        case gowhatsapp_message_type_media_variant:
+            // one of an old message, as of before the account signed on, is said only where that message is shown
+            gowhatsapp_media_variant_added(gwamsg, gowhatsapp_message_is_old(gwamsg));
+            break;
+        case gowhatsapp_message_type_media_verdict:
+            gowhatsapp_media_verdict(gwamsg);
             break;
         default:
             purple_debug_info(GOWHATSAPP_NAME, "Handling this message type is not implemented.\n");

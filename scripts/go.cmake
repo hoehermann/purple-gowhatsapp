@@ -87,6 +87,17 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/send_file_checks.go
   ${CMAKE_SOURCE_DIR}/message_cache.go
   ${CMAKE_SOURCE_DIR}/groups.go
+  ${CMAKE_SOURCE_DIR}/media.go
+  ${CMAKE_SOURCE_DIR}/inspect.go
+  ${CMAKE_SOURCE_DIR}/identify.go
+  ${CMAKE_SOURCE_DIR}/mark_windows.go
+  ${CMAKE_SOURCE_DIR}/mark_darwin.go
+  ${CMAKE_SOURCE_DIR}/mark_xdg.go
+  ${CMAKE_SOURCE_DIR}/mark_other.go
+  ${CMAKE_SOURCE_DIR}/media_atime_atim.go
+  ${CMAKE_SOURCE_DIR}/media_atime_atimespec.go
+  ${CMAKE_SOURCE_DIR}/media_atime_windows.go
+  ${CMAKE_SOURCE_DIR}/media_atime_other.go
   ${CMAKE_SOURCE_DIR}/bridge.c
   ${CMAKE_SOURCE_DIR}/bridge.h
   ${CMAKE_SOURCE_DIR}/constants.c
