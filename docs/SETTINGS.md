@@ -23,12 +23,20 @@
     * `on-answer`: as soon as the user sends an answer (default)
     * `never`: never
   
+* `fetch-history-on-open` int  
+  Asks the primary device (the phone) for this many messages at a time (default: 0, off; 50 works well). In Pidgin, whose conversations are filled from its logs, it is asked when scrolling back runs past the oldest of them, for what came before that message; its answer is written to a log of its own, dated by its first message, and the scrolling back goes on into it. Elsewhere, it is asked for the messages before the newest one known, when a conversation is opened. The device must be linked anew (scanning a new QR code) once before the phone answers, as the setting says; as the account connects, Pidgin offers to do it (log out, then connect again with a new QR code), until the device is linked anew or told not to ask again.
+  
+  The phone answers asynchronously, only while WhatsApp is running on it, and it hands out a given stretch of history once: asking again for what has already been delivered is answered with nothing. There is no error in either case, so the plug-in logs what each request and answer contained. Note also that a device announces whether it can receive history on demand while it is being linked, so an account linked by an earlier version of this plug-in has to be linked again before the phone answers at all.
+  
+  Fetched messages are shown as delayed messages carrying their message ids. Conversations the message cache knows are asked about from the newest cached message; for the others the request names no message and asks for what came before now, which the phone may or may not answer. Works best with a `message-cache-size` above zero.
+  
 * `message-cache-size` int  
   Stores a number (default: 0) of messages in local volatile memory. Cached messages are used to provide context when displaying reactions, deleted messages, quoting the message while replying to a specific message and voting in polls. See the [notes](./NOTES.md) for details on how to use the reply feature.  
-  Note: Cached messages are persisted to the purple home directory as `username.json`.
+  Note: Every message is also kept in the account's database (the one `database-address` names), whatever this number, so that it can still be reacted to, replied to or voted in later. Its text is taken out where Pidgin's log has it; without logging, the text stays in the database. A `username.json` an earlier version wrote is read in once and renamed `username.json.imported`. That file is not used any more, and messages deleted or chats cleared later stay in it: remove it once nothing is missing.
 
 * `discard-old-messages` bool  
   If set to true (default: false), messages older than the connection will be discarded.  
+  Note: A message discarded is not shown, but is still kept in the database (see `message-cache-size`), with its text, as no log has it, so that a reply to it can quote it.  
   Note: This is implemented without time-zone information. This might not work as expected when chatting with someone in a different time-zone.
 
 * `handle-images` string choice  

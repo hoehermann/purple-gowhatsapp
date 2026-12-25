@@ -22,6 +22,10 @@ type CachedMessage struct {
 	Source    types.MessageSource // chat and sender as whatsmeow knows them, needed for BuildPollVote
 	Timestamp time.Time
 	Message   waE2E.Message
+	seq       int64 // its place in the order the messages came in (see message_store.go)
+	pending   bool  // one of the old cache file not read into the store yet: looked up by a word as one kept
+	unsure    bool  // one of the old cache file, not known whether deleted or edited since (see settled)
+	unread    bool  // its text not here, for the log which has it could not be read: not to be quoted, nor edited
 }
 
 /*
@@ -39,6 +43,7 @@ func (handler *Handler) add_to_cache(message *waE2E.Message, id types.MessageID,
 		// TODO: find out which fields of message are actually needed for creating qouted messages
 		etm.ContextInfo.QuotedMessage.MessageContextInfo = nil
 	}
+	handler.cacheMutex.Lock()
 	handler.cachedMessages = append(handler.cachedMessages, CachedMessage{
 		// an in-place copy of the message must be created field-by-field due to protobuf demanding exclusive authority or something (mutexes are involved)
 		Message: waE2E.Message{
@@ -65,15 +70,19 @@ func (handler *Handler) add_to_cache(message *waE2E.Message, id types.MessageID,
 	if len(handler.cachedMessages) > purple_get_int(handler.account, C.GOWHATSAPP_MESSAGE_CACHE_SIZE_OPTION, 0) {
 		handler.cachedMessages = handler.cachedMessages[1:]
 	}
+	handler.cacheMutex.Unlock()
+	// beyond the cache, kept in the database (see message_store.go)
+	handler.store_message(message, id, chat, sender, source, timestamp)
 }
 
 func (handler *Handler) lookup_cached_message_by_id(id string) *CachedMessage {
 	for i := range handler.cachedMessages {
 		if handler.cachedMessages[i].ID == id {
-			return &handler.cachedMessages[i]
+			return handler.settled(&handler.cachedMessages[i])
 		}
 	}
-	return nil
+	// one heard before, kept in the database, its text from Pidgin's log
+	return handler.stored_message(id)
 }
 
 /*
@@ -81,39 +90,69 @@ func (handler *Handler) lookup_cached_message_by_id(id string) *CachedMessage {
  */
 func (handler *Handler) lookup_cached_poll(chat types.JID, reference string) *CachedMessage {
 	cached_message := handler.lookup_cached_message_by_id(reference)
-	if cached_message != nil && GetAnyPollCreationMessage(&cached_message.Message) != nil {
+	if cached_message != nil && cached_message.Chat.ToNonAD() == chat.ToNonAD() && GetAnyPollCreationMessage(&cached_message.Message) != nil {
 		return cached_message
 	}
+	return handler.find_in_chat(chat, func(cached *CachedMessage) bool {
+		pcm := GetAnyPollCreationMessage(&cached.Message)
+		return pcm != nil && strings.Contains(pcm.GetName(), reference)
+	})
+}
+
+/*
+ * The newest of a chat's messages one is looked for in: among those in the cache, else among those
+ * kept, as the cache held them (see stored_in_chat), and the old cache file's not read into the store
+ * yet, by the same order.
+ */
+func (handler *Handler) find_in_chat(chat types.JID, found func(*CachedMessage) bool) *CachedMessage {
+	var pending *CachedMessage
 	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		if handler.cachedMessages[i].Chat.ToNonAD() == chat.ToNonAD() {
-			pcm := GetAnyPollCreationMessage(&handler.cachedMessages[i].Message)
-			if pcm != nil && strings.Contains(pcm.GetName(), reference) {
-				return &handler.cachedMessages[i]
-			}
+		cached := &handler.cachedMessages[i]
+		if cached.Chat.ToNonAD() != chat.ToNonAD() {
+			continue
+		}
+		message := handler.settled(cached)
+		if message == nil || !found(message) {
+			continue
+		}
+		if !cached.pending {
+			return message
+		}
+		if pending == nil {
+			pending = message
 		}
 	}
-	return nil
+	// one heard before, kept in the database, its text from Pidgin's log
+	stored := handler.stored_in_chat(chat, found)
+	if pending == nil || stored != nil && (stored.seq > pending.seq || stored.seq == pending.seq && stored.Timestamp.After(pending.Timestamp)) {
+		return stored
+	}
+	return pending
+}
+
+// how many of a chat's messages kept are looked through for a word: as many as the cache holds
+var stored_lookup_limit = func(handler *Handler) int {
+	return purple_get_int(handler.account, C.GOWHATSAPP_MESSAGE_CACHE_SIZE_OPTION, 0)
+}
+
+// whether a message's text (or caption) has a word in it
+func has_text(message *waE2E.Message, needle string) bool {
+	for _, haystack := range []string{
+		message.GetConversation(),
+		message.GetExtendedTextMessage().GetText(),
+		message.GetImageMessage().GetCaption(),
+		message.GetVideoMessage().GetCaption(),
+		message.GetDocumentMessage().GetCaption(),
+	} {
+		if strings.Contains(haystack, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (handler *Handler) lookup_cached_message_by_substring(chat types.JID, needle string) *CachedMessage {
-	for i := len(handler.cachedMessages) - 1; i >= 0; i-- {
-		//handler.log.Infof("lookup: „%s“ is „%s“: %v", handler.cachedMessages[i].Chat.ToNonAD(), chat.ToNonAD(), handler.cachedMessages[i].Chat.ToNonAD() == chat.ToNonAD())
-		if handler.cachedMessages[i].Chat.ToNonAD() == chat.ToNonAD() {
-			message := &handler.cachedMessages[i].Message
-			for _, haystack := range []string{
-				message.GetConversation(),
-				message.GetExtendedTextMessage().GetText(),
-				message.GetImageMessage().GetCaption(),
-				message.GetVideoMessage().GetCaption(),
-				message.GetDocumentMessage().GetCaption(),
-			} {
-				if strings.Contains(haystack, needle) {
-					return &handler.cachedMessages[i]
-				}
-			}
-		}
-	}
-	return nil
+	return handler.find_in_chat(chat, func(cached *CachedMessage) bool { return has_text(&cached.Message, needle) })
 }
 
 // generated by ChatGPT
@@ -137,24 +176,25 @@ func (handler *Handler) SaveCachedMessages(filePath string) {
 }
 
 // generated by ChatGPT
-func (handler *Handler) LoadCachedMessages(filePath string) {
+func (handler *Handler) LoadCachedMessages(filePath string) bool {
 	file, err := os.Open(filePath)
 	if err != nil {
 		handler.log.Errorf("Failed to open cached messages file: %v", err)
-		return
+		return false
 	}
 	defer file.Close()
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		handler.log.Errorf("Failed to read cached messages file: %v", err)
-		return
+		return false
 	}
 	var cachedMessages []CachedMessage
 	err = json.Unmarshal(data, &cachedMessages)
 	if err != nil {
 		handler.log.Errorf("Failed to unmarshal cached messages: %v", err)
-		return
+		return false
 	}
 	handler.cachedMessages = cachedMessages
 	handler.log.Infof("Loaded %d cached messages.", len(cachedMessages))
+	return true
 }

@@ -8,9 +8,12 @@ import "C"
 import (
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -28,6 +31,8 @@ type Handler struct {
 	client           *whatsmeow.Client
 	deferredReceipts map[types.JID]map[types.JID][]types.MessageID // holds ID and sender of a received message so the receipt can be sent later.
 	cachedMessages   []CachedMessage                               // for looking up reactions and quotes
+	cacheMutex       sync.Mutex                                    // cachedMessages is reached from purple's thread as well, see handle_history.go
+	historyRequests  map[string]time.Time                          // chats a history request was recently sent for, see request_history
 	pictureRequests  chan ProfilePictureRequest
 	httpClient       *http.Client // for executing picture requests
 }
@@ -111,9 +116,26 @@ func (handler *Handler) eventHandler(rawEvt interface{}) {
 				}
 			}
 		}
-		// TODO: handle historical conversations obtained by evt.Data.GetConversations() utilising client.ParseWebMessage
+		if evt.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
+			// the phone answering a request_history call, see handle_history.go
+			handler.handle_history_sync(evt.Data)
+		}
+		// TODO: handle the initial historical conversations (INITIAL_BOOTSTRAP, RECENT) the same way
 	case *events.AppState:
 		log.Debugf("App state event: %+v / %+v", evt.Index, evt.SyncActionValue)
+	case *events.DeleteForMe:
+		// done on another device; a full sync replays what was done long ago: let be
+		if !evt.FromFullSync {
+			handler.handle_delete_for_me(evt.ChatJID, evt.MessageID)
+		}
+	case *events.ClearChat:
+		if !evt.FromFullSync {
+			handler.handle_clear_chat(evt.JID, false)
+		}
+	case *events.DeleteChat:
+		if !evt.FromFullSync {
+			handler.handle_clear_chat(evt.JID, true)
+		}
 	case *events.LoggedOut:
 		purple_error(handler.account, "Logged out. Please link again.", ERROR_FATAL)
 	case *events.QR:
