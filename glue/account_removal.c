@@ -105,8 +105,23 @@ static void wipe_declined(gpointer data, PurpleRequestFields *fields) {
     free(gowhatsapp_go_wipe_account(GPOINTER_TO_INT(data), FALSE, FALSE, FALSE));
 }
 
+/*
+ * A size as purple_str_size_to_units() writes it, whose size_t holds less than 4 GB in a 32-bit
+ * build, as on Windows; GLib's own for such came with 2.30, and we keep to 2.24.
+ */
+static char *size_text(long long bytes) {
+    static const char *const units[] = {"bytes", "KiB", "MiB", "GiB", "TiB"};
+    double size = bytes;
+    guint unit = 0;
+    while (size >= 1024 && unit + 1 < G_N_ELEMENTS(units)) {
+        size /= 1024;
+        unit++;
+    }
+    return g_strdup_printf(unit == 0 ? "%.0f %s" : "%.2f %s", size, units[unit]);
+}
+
 static void add_choice(PurpleRequestFieldGroup *group, const char *id, const char *what, int count, long long bytes) {
-    char *size = purple_str_size_to_units(bytes);
+    char *size = size_text(bytes);
     char *label = count > 0 ? g_strdup_printf("%s: %d, %s", what, count, size) : g_strdup_printf("%s: none", what);
     PurpleRequestField *field = purple_request_field_bool_new(id, label, FALSE);
     purple_request_field_set_visible(field, TRUE);
