@@ -1089,7 +1089,8 @@ static GPtrArray *logged_lines(const char *content) {
         const char *time_start = *line != NULL ? strstr(*line, LOG_TIME_START) : NULL;
         const char *time_end = time_start != NULL ? strstr(time_start, LOG_TIME_END) : NULL;
         gboolean timed = time_start != NULL && time_start - *line <= 40 && time_end != NULL;
-        gboolean document_end = *line == NULL || g_str_has_prefix(*line, "</p>") || g_str_has_prefix(*line, "</body>") || g_str_has_prefix(*line, "</html>");
+        // or nothing after the last line's end, in a log still written to
+        gboolean document_end = *line == NULL || (**line == '\0' && line[1] == NULL) || g_str_has_prefix(*line, "</p>") || g_str_has_prefix(*line, "</body>") || g_str_has_prefix(*line, "</html>");
         if (entry != NULL && !timed && !document_end) {
             // the message's next line
             g_string_append_printf(entry, "<br>%s", *line);
@@ -1790,8 +1791,8 @@ static gboolean history_hides(PurpleConversation *conv, PurpleMessageFlags flags
     if (state == NULL || !state->stops_short) {
         return FALSE;
     }
-    if (!purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html") || !newest_log_readable(conv)) {
-        // not to be read back (the newest log not to be read, say): shown as it comes, the view kept
+    if ((flags & PURPLE_MESSAGE_NO_LOG) || !purple_conversation_is_logging(conv) || !purple_strequal(purple_prefs_get_string("/purple/logging/format"), "html") || !newest_log_readable(conv)) {
+        // not to be read back (a notice not logged, or the newest log not to be read, say): shown as it comes, the view kept
         return FALSE;
     }
     // one sent from the phone leaves the tab where it is
@@ -1887,7 +1888,8 @@ static void fill_newest(GtkIMHtml *imhtml, history_state *state, PurpleConversat
         const taken_line *newest = g_ptr_array_index(lines, 0);
         set_place(&state->live, newest->place.path, newest->place.line + 1);
     } else {
-        set_place(&state->live, after.path, after.line);
+        // nothing in it yet, or not to be read now: all that it will have
+        set_place(&state->live, after.path, 0);
     }
     g_free(after.path);
     GtkTextIter end;
