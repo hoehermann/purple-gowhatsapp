@@ -81,6 +81,7 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/handle_attachment.go
   ${CMAKE_SOURCE_DIR}/logger.go
   ${CMAKE_SOURCE_DIR}/send_file.go
+  ${CMAKE_SOURCE_DIR}/send_preview.go
   ${CMAKE_SOURCE_DIR}/mark_read.go
   ${CMAKE_SOURCE_DIR}/presence.go
   ${CMAKE_SOURCE_DIR}/profile.go

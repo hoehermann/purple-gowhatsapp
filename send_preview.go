@@ -13,6 +13,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"math"
 	"mime"
 	"net/url"
 	"os"
@@ -77,6 +78,11 @@ func preview_of_made(data []byte) ([]byte, uint32, uint32) {
 	return preview_of_image(picture)
 }
 
+// n*size/of, whose product is more than an int of 32 bits holds, for a picture long and thin
+func scale(n int, size int, of int) int {
+	return int(int64(n) * int64(size) / int64(of))
+}
+
 // each pixel the average of those it stands for: no larger than size either way, never enlarged
 func shrink(picture image.Image, size int) image.Image {
 	bounds := picture.Bounds()
@@ -86,15 +92,15 @@ func shrink(picture image.Image, size int) image.Image {
 	}
 	nw, nh := size, size
 	if w > h {
-		nh = max(1, h*size/w)
+		nh = max(1, scale(h, size, w))
 	} else {
-		nw = max(1, w*size/h)
+		nw = max(1, scale(w, size, h))
 	}
 	small := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	for y := 0; y < nh; y++ {
-		y0, y1 := bounds.Min.Y+y*h/nh, bounds.Min.Y+max((y+1)*h/nh, y*h/nh+1)
+		y0, y1 := bounds.Min.Y+scale(y, h, nh), bounds.Min.Y+max(scale(y+1, h, nh), scale(y, h, nh)+1)
 		for x := 0; x < nw; x++ {
-			x0, x1 := bounds.Min.X+x*w/nw, bounds.Min.X+max((x+1)*w/nw, x*w/nw+1)
+			x0, x1 := bounds.Min.X+scale(x, w, nw), bounds.Min.X+max(scale(x+1, w, nw), scale(x, w, nw)+1)
 			var r, g, b, a, n uint64
 			for sy := y0; sy < y1; sy++ {
 				for sx := x0; sx < x1; sx++ {
@@ -288,8 +294,15 @@ func video_info(data []byte) (seconds uint32, width uint32, height uint32) {
 		} else if mvhd[0] == 0 && len(mvhd) >= 20 {
 			timescale, duration = binary.BigEndian.Uint32(mvhd[12:]), uint64(binary.BigEndian.Uint32(mvhd[16:]))
 		}
-		if timescale > 0 && duration/uint64(timescale) < 1<<32 {
-			seconds = uint32((duration + uint64(timescale)/2) / uint64(timescale))
+		if timescale > 0 {
+			whole, rest := duration/uint64(timescale), duration%uint64(timescale)
+			if rest >= uint64(timescale)-rest {
+				whole++
+			}
+			// one that does not fit is not known
+			if whole <= math.MaxUint32 {
+				seconds = uint32(whole)
+			}
 		}
 	}
 	for rest := moov; ; {
