@@ -13,6 +13,11 @@ gowhatsapp_login(PurpleAccount *account)
     pc_flags |= PURPLE_CONNECTION_NO_BGCOLOR;
     purple_connection_set_flags(pc, pc_flags);
 
+    // WhatsApp's privacy, as tdlib-purple sets Telegram's: those listed are blocked, all others may
+    // write. In purple's default, "allow all", libpurple's "Block" would unblock every one blocked
+    // before (see blocking.c).
+    purple_account_set_privacy_type(account, PURPLE_PRIVACY_DENY_USERS);
+
     purple_connection_set_state(pc, PURPLE_CONNECTION_CONNECTING);
     
     WhatsappProtocolData *wpd = g_new0(WhatsappProtocolData, 1); // MEMCHECK: released in gowhatsapp_close

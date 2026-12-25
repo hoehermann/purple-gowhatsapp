@@ -22,6 +22,7 @@
   */
 
 #include "gowhatsapp.h"
+#include "pidgin_edit.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_init
 #include <gmodule.h>
 
@@ -95,6 +96,7 @@ static GList * actions(PurplePlugin *plugin, gpointer context) {
 static gboolean
 libpurple2_plugin_load(PurplePlugin *plugin)
 {
+    gowhatsapp_pidgin_edit_init(plugin);
     return TRUE;
 }
 
@@ -102,6 +104,7 @@ static gboolean
 libpurple2_plugin_unload(PurplePlugin *plugin)
 {
     purple_signals_disconnect_by_handle(plugin);
+    gowhatsapp_pidgin_edit_uninit();
     return TRUE;
 }
 
@@ -129,6 +132,9 @@ static PurplePluginProtocolInfo prpl_info = {
     // managing buddies (contacts)
     .add_buddy = gowhatsapp_add_buddy,
     .tooltip_text = gowhatsapp_tooltip_text,
+    // blocking: libpurple's own "Block" and "Unblock"
+    .add_deny = gowhatsapp_add_deny,
+    .rem_deny = gowhatsapp_rem_deny,
     // file transfer
     .new_xfer = gowhatsapp_new_xfer,
     .send_typing = gowhatsapp_send_typing,

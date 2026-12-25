@@ -118,6 +118,17 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
                 gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, 0, gwamsg->messageId);
             }
             break;
+        case gowhatsapp_message_type_deletion:
+            gowhatsapp_show_deletion(gwamsg);
+            break;
+        case gowhatsapp_message_type_reactions:
+            gowhatsapp_show_reactions(gwamsg);
+            break;
+        case gowhatsapp_message_type_edit:
+            if (!gowhatsapp_message_is_old(gwamsg)) {
+                gowhatsapp_show_edit(gwamsg);
+            }
+            break;
         case gowhatsapp_message_type_system:
             gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, PURPLE_MESSAGE_SYSTEM, gwamsg->messageId);
             break;
@@ -137,6 +148,9 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
             break;
         case gowhatsapp_message_type_profile_picture:
             gowhatsapp_handle_profile_picture(gwamsg);
+            break;
+        case gowhatsapp_message_type_blocked:
+            gowhatsapp_handle_blocked(gwamsg);
             break;
         case gowhatsapp_message_type_group:
             gowhatsapp_handle_group(pc, gwamsg);
