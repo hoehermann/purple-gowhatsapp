@@ -90,6 +90,7 @@ set(GO_SRCS
   ${CMAKE_SOURCE_DIR}/reactions.go
   ${CMAKE_SOURCE_DIR}/delete_message.go
   ${CMAKE_SOURCE_DIR}/groups.go
+  ${CMAKE_SOURCE_DIR}/forward.go
   ${CMAKE_SOURCE_DIR}/bridge.c
   ${CMAKE_SOURCE_DIR}/bridge.h
   ${CMAKE_SOURCE_DIR}/constants.c

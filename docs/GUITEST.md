@@ -296,6 +296,9 @@ in the field, past both ends too.
 * The test group shows ours once sent, "Forwarded" over it, with any echo setting but "never":
   "internal" too, as nothing typed is echoed by libpurple.
 * A message of ours forwards as well; one cached no more has no "Forward..." item.
+* A message edited just now has the item too, clicked on its changed words or the others. After a
+  restart, so has its line, with the edit made in it if the build keeps the messages in the
+  database, else as first sent; the notice of the edit has none.
 * With a community joined, look for it in the list: its own group, which takes no messages, is
   not there; its announcements group is, "— announcements" after the community's name. Chats of
   one name, as two groups called alike, are each labelled with their JIDs, not only the later.
@@ -328,7 +331,8 @@ one, say), and to a chat of another account that is open.
   XMPP, or one left with its window still open, says under it "Not joined: forwarding joins the
   room"; forwarded to, the room is joined, and stays so. A closed group of Telegram, WhatsApp or
   Google Chat says nothing so: entering it only opens its window.
-* A location or a contact goes as the text it is shown with.
+* A location or a contact goes as the text it is shown with, a location's position under it as a
+  `geo:<latitude>,<longitude>` URI.
 * The file is downloaded into `whatsapp-forwarded/<its SHA-256>/` in purple's directory, or, built
   with the media of PR #318, into its cache (`whatsapp-media/<its SHA-256>/`), and stays there:
   forwarded again, to any destination, it is not downloaded again (no download in the debug

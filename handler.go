@@ -30,6 +30,7 @@ type Handler struct {
 	cachedMessages   []CachedMessage                               // for looking up reactions and quotes
 	pictureRequests  chan ProfilePictureRequest
 	httpClient       *http.Client // for executing picture requests
+	groupsClosed     bool         // closed: learns nothing more of its groups (under group_kinds_mutex)
 }
 
 /*

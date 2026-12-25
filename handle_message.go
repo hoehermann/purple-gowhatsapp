@@ -338,6 +338,11 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			}
 		}
 	}
+	if !isEdit && is_forwarded(message) {
+		// said before the message, as the phone does: a line of its own, the message's own after it;
+		// its first part, under its ID, so taken out with it, while its body is the next part
+		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, "<i>Forwarded</i>", &info.ID)
+	}
 	if isEdit {
 		// the edited message's new text or caption; its attachments cannot change
 		if text == "" {
@@ -352,6 +357,9 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
 	}
 	handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
+	if evt.IsViewOnce {
+		mark_view_once(message)
+	}
 	// evt.Info still holds the chat and sender as received, before the conversions above
 	handler.add_to_cache(message, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
 }

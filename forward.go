@@ -14,11 +14,13 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -120,11 +122,28 @@ func extension_of(mimetype string, fallback string) string {
 	return fallback
 }
 
+// Media to be viewed once, which WhatsApp does not forward
+func is_view_once(message *waE2E.Message) bool {
+	return message.GetImageMessage().GetViewOnce() || message.GetVideoMessage().GetViewOnce() || message.GetAudioMessage().GetViewOnce()
+}
+
+// Says so in the media itself, as it is cached without the envelope that says it
+func mark_view_once(message *waE2E.Message) {
+	switch {
+	case message.GetImageMessage() != nil:
+		message.ImageMessage.ViewOnce = proto.Bool(true)
+	case message.GetVideoMessage() != nil:
+		message.VideoMessage.ViewOnce = proto.Bool(true)
+	case message.GetAudioMessage() != nil:
+		message.AudioMessage.ViewOnce = proto.Bool(true)
+	}
+}
+
 // What can be forwarded: a message of the chat, with text or a file, or a location or contact
 func (handler *Handler) forwardable(chat string, id string) *CachedMessage {
 	jid, err := parseJID(chat)
 	cached_message := handler.lookup_cached_message_by_id(id)
-	if err != nil || cached_message == nil || cached_message.Chat.ToNonAD() != jid.ToNonAD() || forwarded_copy(&cached_message.Message) == nil {
+	if err != nil || cached_message == nil || cached_message.Chat.ToNonAD() != jid.ToNonAD() || is_view_once(&cached_message.Message) || forwarded_copy(&cached_message.Message) == nil {
 		return nil
 	}
 	return cached_message
@@ -144,28 +163,36 @@ func (handler *Handler) forward(chat string, id string, to string, label string)
 		return
 	}
 	content := forwarded_copy(&cached_message.Message)
-	// what is shown of it, read now: the cache may change while it is sent
-	shown := "<i>Forwarded</i>"
-	if _, name := message_file(&cached_message.Message); name != "" {
-		shown += "<br><i>" + html.EscapeString(name) + "</i>"
-	}
-	if text := message_text(&cached_message.Message); text != "" {
-		shown += "<br>" + escape_text(text)
-	}
 	cached_message = nil
+	if days := purple_get_int(handler.account, C.GOWHATSAPP_EXPIRATION_OPTION, 0); days > 0 && content.ExtendedTextMessage != nil {
+		// text disappears as what is typed does; a number of days too large for the field is cut to what fits
+		content.ExtendedTextMessage.ContextInfo.Expiration = proto.Uint32(uint32(min(int64(days)*24*60*60, math.MaxUint32)))
+	}
 	handler.log.Infof("Forwarding message %s to %s.", id, recipient.String())
 	response, err := handler.client.SendMessage(context.Background(), recipient, content)
 	if err != nil {
 		handler.forward_failed(chat, label, err.Error())
 		return
 	}
-	isGroup := recipient.Server == types.GroupServer
-	handler.add_to_cache(content, response.ID, recipient, response.Sender, types.MessageSource{Chat: recipient, Sender: response.Sender, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
-	// this device gets no echo of what it sends, nor libpurple of what was not typed: shown here, unless never
-	setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
-	if setting != C.GoString(C.GOWHATSAPP_ECHO_CHOICE_NEVER) {
-		purple_display_text_message(handler.account, recipient.ToNonAD().String(), isGroup, true, handler.client.Store.ID.ToNonAD().String(), nil, response.Timestamp, shown, &response.ID)
+	// this device gets no echo of what it sends, nor libpurple of what was not typed: shown here as one
+	// sent from another of our devices is, unless never
+	// ours by our number, as send_message.go has it: the response may name our LID, which libpurple would not take for us
+	own := response.Sender
+	if handler.client.Store.ID != nil {
+		own = handler.client.Store.ID.ToNonAD()
 	}
+	setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
+	if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_NEVER) {
+		isGroup := recipient.Server == types.GroupServer
+		handler.add_to_cache(content, response.ID, recipient, own, types.MessageSource{Chat: recipient, Sender: own, IsFromMe: true, IsGroup: isGroup}, response.Timestamp)
+		return
+	}
+	info := types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: recipient, Sender: own, IsFromMe: true, IsGroup: recipient.Server == types.GroupServer},
+		ID:            response.ID,
+		Timestamp:     response.Timestamp,
+	}
+	handler.handle_message(content, info, &events.Message{Info: info, Message: content})
 }
 
 // Who sent the message, by name: ourselves by the name we go by
@@ -220,7 +247,8 @@ func gowhatsapp_go_forward_text(account *PurpleAccount, chat *C.char, id *C.char
 	text := message_text(&cached_message.Message)
 	// a location or a contact as shown when it came
 	if lm := cached_message.Message.GetLocationMessage(); lm != nil {
-		text = format_location(lm)
+		// the position as a geo: URI, whose opening the desktop chooses
+		text = format_location(lm) + fmt.Sprintf("\ngeo:%.6f,%.6f", lm.GetDegreesLatitude(), lm.GetDegreesLongitude())
 	} else if cm := cached_message.Message.GetContactMessage(); cm != nil {
 		text = format_contact(cm.GetDisplayName(), cm.GetVcard())
 	}
@@ -311,7 +339,11 @@ func (handler *Handler) forwarded_file(directory string, file whatsmeow.Download
 			return "", err
 		}
 		path := filepath.Join(sub, name)
-		return path, handler.download_attachment(path, file)
+		if err := handler.download_attachment(path, file); err != nil {
+			os.RemoveAll(sub)
+			return "", err
+		}
+		return path, nil
 	}
 	if path := find_downloaded(sha256_hex, length); path != "" {
 		return path, nil
@@ -434,6 +466,10 @@ func (handler *Handler) learn_group(group *types.GroupInfo, changed bool) {
 	}
 	group_kinds_mutex.Lock()
 	defer group_kinds_mutex.Unlock()
+	// a connection closed meanwhile, or replaced, keeps nothing
+	if group_learners[handler.account] != handler {
+		return
+	}
 	if group_kinds[handler] == nil {
 		group_kinds[handler] = map[string]int{}
 	}
@@ -472,8 +508,11 @@ var group_fetches = map[*Handler]*group_fetch{}
  */
 func (handler *Handler) watch_groups() {
 	group_kinds_mutex.Lock()
-	watched := group_watchers[handler]
-	group_watchers[handler] = true
+	// a connection closed meanwhile is not to be held by the watchers
+	watched := group_watchers[handler] || handler.groupsClosed
+	if !watched {
+		group_watchers[handler] = true
+	}
 	group_kinds_mutex.Unlock()
 	if watched {
 		return
@@ -482,18 +521,50 @@ func (handler *Handler) watch_groups() {
 		switch evt := evt.(type) {
 		case *events.JoinedGroup:
 			group := evt.GroupInfo
-			go handler.learn_group(&group, true)
+			event := group_event_number()
+			go handler.learn_changed_group(&group, event)
 		case *events.GroupInfo:
+			event := group_event_number()
 			go func() {
 				group, err := handler.client.GetGroupInfo(context.TODO(), evt.JID)
 				if err != nil {
 					handler.log.Warnf("Could not get group %s, for its kind: %v", evt.JID, err)
 					return
 				}
-				handler.learn_group(group, true)
+				handler.learn_changed_group(group, event)
 			}()
 		}
 	})
+}
+
+/*
+ * What events tell of a group is fetched and learnt apart from each other, so that an earlier one's
+ * may come after a later one's: it is older then, and is left. By each connection's groups, the
+ * number of the latest event learnt from.
+ */
+var group_events atomic.Uint64
+var group_events_learnt = map[*Handler]map[string]uint64{}
+var group_events_mutex sync.Mutex // held while one is learnt; taken before group_kinds_mutex
+
+func group_event_number() uint64 {
+	return group_events.Add(1)
+}
+
+func (handler *Handler) learn_changed_group(group *types.GroupInfo, event uint64) {
+	group_events_mutex.Lock()
+	defer group_events_mutex.Unlock()
+	group_kinds_mutex.Lock()
+	closed := handler.groupsClosed
+	group_kinds_mutex.Unlock()
+	jid := group.JID.ToNonAD().String()
+	if closed || event < group_events_learnt[handler][jid] {
+		return
+	}
+	if group_events_learnt[handler] == nil {
+		group_events_learnt[handler] = map[string]uint64{}
+	}
+	group_events_learnt[handler][jid] = event
+	handler.learn_group(group, true)
 }
 
 // tries to get the list of joined groups, and how long apart
@@ -502,6 +573,11 @@ const learn_groups_pause = 30 * time.Second
 
 func (handler *Handler) learn_groups() {
 	group_kinds_mutex.Lock()
+	// a connection closed before this began: its successor is the learner
+	if handler.groupsClosed {
+		group_kinds_mutex.Unlock()
+		return
+	}
 	group_learners[handler.account] = handler
 	fetch := &group_fetch{kinds: map[string]int{}, members: map[string][]types.JID{}}
 	group_fetches[handler] = fetch
@@ -550,8 +626,16 @@ func (handler *Handler) learn_groups() {
 		members[jid] = fetch.members[jid]
 	}
 	// those of the account's earlier connections, now replaced: not looked up in handlers, which
-	// purple's main loop writes as accounts log in and out, while this runs in the background
+	// purple's main loop writes as accounts log in and out, while this runs in the background; one
+	// whose fetch failed has only its watcher noted, so both are looked through
+	earlier := map[*Handler]bool{}
 	for handler_of := range group_kinds {
+		earlier[handler_of] = true
+	}
+	for handler_of := range group_watchers {
+		earlier[handler_of] = true
+	}
+	for handler_of := range earlier {
 		if handler_of != handler && handler_of.account == handler.account {
 			delete(group_kinds, handler_of)
 			delete(group_members, handler_of)
@@ -561,6 +645,23 @@ func (handler *Handler) learn_groups() {
 	}
 	group_kinds[handler] = kinds
 	group_members[handler] = members
+}
+
+// What a connection learnt of its groups, forgotten as it closes; what it still learns is not kept
+func (handler *Handler) forget_groups() {
+	group_events_mutex.Lock()
+	defer group_events_mutex.Unlock()
+	delete(group_events_learnt, handler)
+	group_kinds_mutex.Lock()
+	defer group_kinds_mutex.Unlock()
+	delete(group_kinds, handler)
+	delete(group_members, handler)
+	delete(group_watchers, handler)
+	delete(group_fetches, handler)
+	if group_learners[handler.account] == handler {
+		delete(group_learners, handler.account)
+	}
+	handler.groupsClosed = true
 }
 
 // how many members' names a group's line shows, before "and N more"
@@ -630,4 +731,23 @@ func gowhatsapp_go_group_kind(account *PurpleAccount, jid *C.char) C.int {
 	group_kinds_mutex.Lock()
 	defer group_kinds_mutex.Unlock()
 	return C.int(group_kinds[handler][C.GoString(jid)])
+}
+
+// whether a message says it was forwarded, as WhatsApp's apps show it
+func is_forwarded(message *waE2E.Message) bool {
+	for _, context := range []*waE2E.ContextInfo{
+		message.GetExtendedTextMessage().GetContextInfo(),
+		message.GetImageMessage().GetContextInfo(),
+		message.GetVideoMessage().GetContextInfo(),
+		message.GetAudioMessage().GetContextInfo(),
+		message.GetDocumentMessage().GetContextInfo(),
+		message.GetStickerMessage().GetContextInfo(),
+		message.GetLocationMessage().GetContextInfo(),
+		message.GetContactMessage().GetContextInfo(),
+	} {
+		if context.GetIsForwarded() {
+			return true
+		}
+	}
+	return false
 }

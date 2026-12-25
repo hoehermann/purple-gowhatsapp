@@ -270,6 +270,7 @@ func (handler *Handler) close(account *PurpleAccount, purple_user_dir string, us
 		// ignore silently and continue
 	}
 	handler.client.Disconnect()
+	handler.forget_groups()
 	handler.SaveCachedMessages(filepath.Join(purple_user_dir, username+".json"))
 	delete(handlers, account)
 }
