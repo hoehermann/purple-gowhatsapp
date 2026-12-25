@@ -33,6 +33,7 @@ import (
 	"net/url"
 	"runtime/cgo"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -99,6 +100,7 @@ func gowhatsapp_go_send_message(account *PurpleAccount, who *C.char, message *C.
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// blocking mode
+			handler.note_sent("")
 			if handler.send_message(C.GoString(who), C.GoString(message), Cint_to_bool(is_group)) {
 				return 1 // indicate success for purple
 			} else {
@@ -428,6 +430,68 @@ func purple_display_text_message(account *PurpleAccount, remoteJid string, isGro
 }
 
 /*
+ * This will show that a message was edited: in Pidgin, written over its earlier version.
+ * id is the edited message's ID, original the time it was sent at (zero if not known).
+ */
+func purple_display_edit(account *PurpleAccount, remoteJid string, isGroup bool, senderJid string, pushName *string, timestamp time.Time, original time.Time, text string, id string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_edit),
+		remoteJid: C.CString(remoteJid),
+		senderJid: C.CString(senderJid),
+		messageId: C.CString(id),
+		timestamp: C.time_t(timestamp.Unix()),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(isGroup),
+	}
+	if !original.IsZero() {
+		cmessage.original_timestamp = C.time_t(original.Unix())
+	}
+	if pushName != nil {
+		cmessage.name = C.CString(*pushName)
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will write the line of a message's reactions under it, in Pidgin's window.
+ * See show_reactions for the text.
+ */
+func purple_show_reactions(account *PurpleAccount, remoteJid string, isGroup bool, id string, text string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_reactions),
+		remoteJid: C.CString(remoteJid),
+		messageId: C.CString(id),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(isGroup),
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will strike out, or take out, a message deleted for everyone, where Pidgin's window shows it;
+ * wiped, also blank it in the logs, from when it was sent (zero if not known) on.
+ */
+func purple_show_deletion(account *PurpleAccount, remoteJid string, isGroup bool, id string, wipe bool, sent time.Time) {
+	var timestamp int64
+	if !sent.IsZero() {
+		timestamp = sent.Unix()
+	}
+	// not as its timestamp, which, zero, becomes the time it is shown
+	cmessage := C.struct_gowhatsapp_message{
+		account:            account,
+		msgtype:            C.char(C.gowhatsapp_message_type_deletion),
+		subtype:            bool_to_Cchar(wipe),
+		original_timestamp: C.time_t(timestamp),
+		remoteJid:          C.CString(remoteJid),
+		messageId:          C.CString(id),
+		isGroup:            bool_to_Cchar(isGroup),
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
  * This will display a system message.
  * For soft errors regarding a specific conversation.
  * Single participants and group chats.
@@ -574,6 +638,34 @@ func purple_error(account *PurpleAccount, message string, fatal bool) {
 		subtype: C.char(fatality),
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+// The messages edited since the plug-in started, by account and ID; kept apart from the cache, which may keep none
+var edited_messages sync.Map
+
+func edited_key(account *PurpleAccount, id types.MessageID) string {
+	return fmt.Sprintf("%p\t%s", account, id)
+}
+
+/*
+ * The note an edited message's deletion notice ends with, leading to its versions, as HTML: in
+ * Pidgin only, which opens them; "" for a message not known to be edited. Asked before a deletion
+ * is sent, which may fail and be tried again: not forgotten then (edits are few).
+ */
+func (handler *Handler) versions_note(chat types.JID, id types.MessageID) string {
+	if _, edited := edited_messages.Load(edited_key(handler.account, id)); !edited || C.gowhatsapp_account_exists(handler.account) != 1 {
+		return ""
+	}
+	c_chat := C.CString(chat.ToNonAD().String())
+	defer C.free(unsafe.Pointer(c_chat))
+	c_id := C.CString(id)
+	defer C.free(unsafe.Pointer(c_id))
+	note := C.gowhatsapp_versions_note(handler.account, c_chat, c_id)
+	if note == nil {
+		return ""
+	}
+	defer C.g_free(C.gpointer(note))
+	return C.GoString(note)
 }
 
 /*
