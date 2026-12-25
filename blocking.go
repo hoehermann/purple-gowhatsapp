@@ -91,17 +91,32 @@ func (handler *Handler) sync_blocklist() {
 		complete = complete && jid.Server != types.HiddenUserServer
 		jids = append(jids, jid.ToNonAD().String())
 	}
-	if !handler.closed.Load() {
-		purple_set_blocklist(handler.account, jids, complete)
-	}
+	handler.unless_closed(func() { purple_set_blocklist(handler.account, jids, complete) })
 }
 
 // Puts one in purple's list or takes them out, unless the account signed off meanwhile: signed on
 // again, its list may be newer (what was passed to purple before that is shown before it, too)
 func (handler *Handler) show_blocked(who string, blocked bool) {
+	handler.unless_closed(func() { purple_set_blocked(handler.account, who, blocked) })
+}
+
+/*
+ * Has purple told something, unless the account signed off: closing (see close_blocklist) waits for
+ * what is being told, so that none of it comes after what a new connection tells.
+ */
+func (handler *Handler) unless_closed(tell func()) {
+	blocklist_mutex.Lock()
+	defer blocklist_mutex.Unlock()
 	if !handler.closed.Load() {
-		purple_set_blocked(handler.account, who, blocked)
+		tell()
 	}
+}
+
+// The connection closed, for all that asks: nothing more is told of it to purple
+func (handler *Handler) close_blocklist() {
+	blocklist_mutex.Lock()
+	defer blocklist_mutex.Unlock()
+	handler.closed.Store(true)
 }
 
 func (handler *Handler) handle_blocklist(evt *events.Blocklist) {
