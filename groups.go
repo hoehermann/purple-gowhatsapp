@@ -14,7 +14,7 @@ import (
  * Upon delayed success, the response is fed to purple asynchronously.
  */
 func (handler *Handler) query_group_participants_retry(group_jid types.JID, seconds_backoff int, max_retries int, retry_count int) []types.GroupParticipant {
-	group, err := handler.client.GetGroupInfo(context.TODO(), group_jid)
+	group, err := handler.query_group(group_jid)
 	if err == nil && group != nil {
 		purple_update_group(handler.account, group)
 		if retry_count == 0 {

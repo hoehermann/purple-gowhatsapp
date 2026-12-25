@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,11 +30,16 @@ func (handler *Handler) member_names(jids []types.JID) string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-func (handler *Handler) member_name(jid types.JID) string {
+func (handler *Handler) is_member_us(jid types.JID) bool {
 	jid = handler.lidToPn(jid, "naming a group member").ToNonAD()
-	if handler.client.Store.ID != nil && jid == handler.client.Store.ID.ToNonAD() {
+	return handler.client.Store.ID != nil && jid == handler.client.Store.ID.ToNonAD()
+}
+
+func (handler *Handler) member_name(jid types.JID) string {
+	if handler.is_member_us(jid) {
 		return "you"
 	}
+	jid = handler.lidToPn(jid, "naming a group member").ToNonAD()
 	return purple_get_alias(handler.account, jid.String())
 }
 
@@ -53,7 +59,7 @@ func (handler *Handler) handle_group_info(evt *events.GroupInfo) {
 	}
 	by := "Someone"
 	if sender != nil {
-		by = capitalized(handler.member_name(*sender))
+		by = handler.sentence_names(*sender)
 	}
 	lines := []string{}
 	if len(evt.Join) > 0 {
@@ -62,14 +68,14 @@ func (handler *Handler) handle_group_info(evt *events.GroupInfo) {
 			if evt.JoinReason == "invite" {
 				how = " by an invite link"
 			}
-			lines = append(lines, fmt.Sprintf("%s joined%s.", capitalized(handler.member_names(evt.Join)), how))
+			lines = append(lines, fmt.Sprintf("%s joined%s.", handler.sentence_names(evt.Join...), how))
 		} else {
 			lines = append(lines, fmt.Sprintf("%s added %s.", by, handler.member_names(evt.Join)))
 		}
 	}
 	if len(evt.Leave) > 0 {
 		if sender == nil || is_only(evt.Leave, sender) {
-			lines = append(lines, fmt.Sprintf("%s left.", capitalized(handler.member_names(evt.Leave))))
+			lines = append(lines, fmt.Sprintf("%s left.", handler.sentence_names(evt.Leave...)))
 		} else {
 			lines = append(lines, fmt.Sprintf("%s removed %s.", by, handler.member_names(evt.Leave)))
 		}
@@ -126,7 +132,7 @@ func (handler *Handler) handle_group_info(evt *events.GroupInfo) {
 	}
 	if evt.Unlink != nil {
 		if evt.Unlink.UnlinkReason == types.GroupUnlinkReasonDelete {
-			lines = append(lines, fmt.Sprintf("The community „%s“ was deleted.", evt.Unlink.Group.Name))
+			lines = append(lines, fmt.Sprintf("The community „%s“ was deleted.", linked_name(evt.Unlink)))
 		} else {
 			lines = append(lines, link_text(by, "unlinked", evt.Unlink))
 		}
@@ -164,12 +170,17 @@ func (handler *Handler) handle_group_info(evt *events.GroupInfo) {
 	}
 }
 
+// the name of the other group in the change, or its ID if WhatsApp does not say
+func linked_name(change *types.GroupLinkChange) string {
+	if change.Group.Name != "" {
+		return change.Group.Name
+	}
+	return change.Group.JID.String()
+}
+
 // a group linked to or unlinked from a community, or another of its groups
 func link_text(by string, done string, change *types.GroupLinkChange) string {
-	name := change.Group.Name
-	if name == "" {
-		name = change.Group.JID.String()
-	}
+	name := linked_name(change)
 	switch change.Type {
 	case types.GroupLinkChangeTypeParent:
 		if done == "linked" {
@@ -204,12 +215,13 @@ func timer_text(seconds uint32) string {
 	return plural(seconds, "second")
 }
 
-// starting a sentence: "you" capitalized, names as they are
-func capitalized(text string) string {
-	if strings.HasPrefix(text, "you") {
-		return "You" + text[len("you"):]
+// Members' names starting a sentence: we are "You", the others' names are as they are
+func (handler *Handler) sentence_names(jids ...types.JID) string {
+	names := handler.member_names(jids)
+	if len(jids) > 0 && handler.is_member_us(jids[0]) {
+		return "You" + names[len("you"):]
 	}
-	return text
+	return names
 }
 
 /*
@@ -227,45 +239,115 @@ func (handler *Handler) handle_joined_group(evt *events.JoinedGroup) {
 		if evt.SenderPN != nil {
 			sender = evt.SenderPN
 		}
-		text = fmt.Sprintf("%s added you to the group.", capitalized(handler.member_name(*sender)))
+		text = fmt.Sprintf("%s added you to the group.", handler.sentence_names(*sender))
 	}
 	purple_display_group_update(handler.account, group.JID.ToNonAD().String(), time.Now(), html.EscapeString(text))
 }
 
 /*
- * The queries of each group, numbered as they start: an answer is passed on only if none to a
- * later query was, so that the members shown never go back to an earlier list.
+ * The queries of groups, numbered as they start: whoever passes a group to purple, the answer to
+ * the latest query of it goes (see purple_update_group_info), so that the members and the name
+ * shown never go back to earlier ones. By account, as each gets its own answers.
  */
-var group_refreshes = struct {
+type group_key struct {
+	account *PurpleAccount
+	jid     types.JID
+}
+type group_answer struct {
+	query uint64
+	group types.GroupInfo
+}
+
+var group_answers = struct {
 	sync.Mutex
-	started   map[types.JID]uint64
-	published map[types.JID]uint64
-}{started: map[types.JID]uint64{}, published: map[types.JID]uint64{}}
+	queries uint64                      // begun so far
+	pending map[*types.GroupInfo]uint64 // answers not passed on yet: to which query each is
+	newest  map[group_key]group_answer
+}{pending: map[*types.GroupInfo]uint64{}, newest: map[group_key]group_answer{}}
+
+func begin_group_query() uint64 {
+	group_answers.Lock()
+	defer group_answers.Unlock()
+	group_answers.queries++
+	return group_answers.queries
+}
+
+// The answers to the query, which are to be passed to purple
+func end_group_query(query uint64, groups ...*types.GroupInfo) {
+	group_answers.Lock()
+	defer group_answers.Unlock()
+	for _, group := range groups {
+		if group != nil {
+			group_answers.pending[group] = query
+		}
+	}
+}
 
 /*
- * Queries the group anew, as joining its conversation does: its name and its members.
+ * What to pass to purple for this group: itself, or the answer to a later query. One that is no
+ * answer to a query, as WhatsApp told of it, is the latest there is. The lock is the caller's,
+ * who holds it until the group is passed on.
+ */
+func newest_group(account *PurpleAccount, group *types.GroupInfo) *types.GroupInfo {
+	query, queried := group_answers.pending[group]
+	delete(group_answers.pending, group)
+	if !queried {
+		group_answers.queries++
+		query = group_answers.queries
+	}
+	key := group_key{account, group.JID.ToNonAD()}
+	newest, known := group_answers.newest[key]
+	if !known || newest.query <= query {
+		// a copy, as the caller may change its own
+		newest = group_answer{query, *group}
+		newest.group.Participants = slices.Clone(group.Participants)
+		group_answers.newest[key] = newest
+	}
+	return &newest.group
+}
+
+// A group as WhatsApp has it, to be passed to purple
+func (handler *Handler) query_group(jid types.JID) (*types.GroupInfo, error) {
+	query := begin_group_query()
+	group, err := handler.client.GetGroupInfo(context.TODO(), jid)
+	if err != nil {
+		return nil, err
+	}
+	end_group_query(query, group)
+	return group, nil
+}
+
+// All the groups we are in, each to be passed to purple
+func (handler *Handler) query_joined_groups() ([]*types.GroupInfo, error) {
+	query := begin_group_query()
+	groups, err := handler.client.GetJoinedGroups(context.TODO())
+	if err != nil {
+		return nil, err
+	}
+	end_group_query(query, groups...)
+	return groups, nil
+}
+
+/*
+ * Queries the group anew, as joining its conversation does: its name and its members; not
+ * answered, some more times, each after a longer while.
  * This joins no conversation, as a group known already does not when it changes.
  */
 func (handler *Handler) refresh_group(jid types.JID) {
 	jid = jid.ToNonAD()
-	group_refreshes.Lock()
-	group_refreshes.started[jid]++
-	query := group_refreshes.started[jid]
-	group_refreshes.Unlock()
-	group, err := handler.client.GetGroupInfo(context.TODO(), jid)
-	if err != nil || group == nil {
+	for wait := time.Second; ; wait *= 2 {
+		group, err := handler.query_group(jid)
+		if err == nil && group != nil {
+			group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group update")
+			purple_update_group_info(handler.account, group, true)
+			return
+		}
 		handler.log.Warnf("Cannot get information on group %s after its update: %v", jid.String(), err)
-		return
+		if wait > 30*time.Second {
+			return
+		}
+		time.Sleep(wait)
 	}
-	group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group update")
-	group_refreshes.Lock()
-	defer group_refreshes.Unlock()
-	if query < group_refreshes.published[jid] {
-		// a later query's answer is shown already
-		return
-	}
-	group_refreshes.published[jid] = query
-	purple_update_group_info(handler.account, group, true)
 }
 
 // a group's picture changed or removed: its conversation, if open, says by whom, as for the rest
@@ -275,7 +357,7 @@ func (handler *Handler) handle_group_picture(evt *events.Picture) {
 	}
 	by := "Someone"
 	if !evt.Author.IsEmpty() {
-		by = capitalized(handler.member_name(evt.Author))
+		by = handler.sentence_names(evt.Author)
 	}
 	text := fmt.Sprintf("%s changed the group's picture.", by)
 	if evt.Remove {

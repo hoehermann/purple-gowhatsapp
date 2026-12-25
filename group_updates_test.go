@@ -37,3 +37,44 @@ func TestLinkText(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestNewestGroup(t *testing.T) {
+	ours, others := new(PurpleAccount), new(PurpleAccount)
+	jid := types.NewJID("1", types.GroupServer)
+	group := func(name string) *types.GroupInfo {
+		g := &types.GroupInfo{JID: jid, Participants: []types.GroupParticipant{{JID: types.NewJID(name, types.DefaultUserServer)}}}
+		g.Name = name
+		return g
+	}
+	passed := func(account *PurpleAccount, g *types.GroupInfo) string {
+		group_answers.Lock()
+		defer group_answers.Unlock()
+		newest := newest_group(account, g)
+		if newest.Participants[0].JID.User != newest.Name {
+			t.Errorf("the members of another answer than %q", newest.Name)
+		}
+		return newest.Name
+	}
+	early, late := begin_group_query(), begin_group_query()
+	other := begin_group_query()
+	a, b, c := group("early"), group("late"), group("other")
+	end_group_query(other, c)
+	end_group_query(late, b)
+	end_group_query(early, a)
+	if got := passed(others, c); got != "other" {
+		t.Errorf("another account's: %q", got)
+	}
+	if got := passed(ours, b); got != "late" {
+		t.Errorf("the later answer, come first: %q", got)
+	}
+	b.Participants[0].JID.User = "changed by its owner since"
+	if got := passed(ours, a); got != "late" {
+		t.Errorf("the earlier answer, come last: %q", got)
+	}
+	if got := passed(ours, group("told")); got != "told" {
+		t.Errorf("as WhatsApp told of it since: %q", got)
+	}
+	if len(group_answers.pending) != 0 {
+		t.Errorf("%d answers still pending", len(group_answers.pending))
+	}
+}

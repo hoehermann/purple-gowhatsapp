@@ -231,7 +231,7 @@ func gowhatsapp_go_query_groups(account *PurpleAccount) {
 	handler, ok := handlers[account]
 	if ok {
 		go func() {
-			groups, err := handler.client.GetJoinedGroups(context.TODO())
+			groups, err := handler.query_joined_groups()
 			if err != nil {
 				purple_error(account, fmt.Sprintf("Unable to get list of groups: %#v", err), ERROR_FATAL)
 			} else {
@@ -661,10 +661,14 @@ func purple_update_group(account *PurpleAccount, group *types.GroupInfo) {
 
 /*
  * Group information, as purple_update_group forwards it; refreshed is information on a group
- * known already, queried again after it changed, which joins no conversation.
+ * known already, queried again after it changed, which joins no conversation. What goes is the
+ * latest known of the group, in place of an older answer.
  */
 func purple_update_group_info(account *PurpleAccount, group *types.GroupInfo, refreshed bool) {
 	if group != nil {
+		group_answers.Lock()
+		defer group_answers.Unlock()
+		group = newest_group(account, group)
 		cmessage := C.struct_gowhatsapp_message{
 			account:   account,
 			msgtype:   C.char(C.gowhatsapp_message_type_group),

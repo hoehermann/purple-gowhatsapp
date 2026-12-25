@@ -75,4 +75,5 @@ Close the test group's conversation, and add or remove a member from the phone.
 Have the second account create a group with this account in it, or add this account to one.
 
 * The group is in the buddy list at once, as the groups this account was in already are; its
-  conversation, once open, says who added us.
+  conversation, if it is open by then (as with "Automatically join all chats"), says who added us.
+  That is told once: a conversation opened later does not say it.
