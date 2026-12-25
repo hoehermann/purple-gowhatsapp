@@ -1448,6 +1448,16 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
 
 // The lines, newest first, written at the mark, oldest first, line breaks between
 static void write_lines(PurpleConversation *conv, GtkIMHtml *imhtml, history_state *state, GPtrArray *lines, gboolean newest_first_order, GtkTextMark *at, gboolean break_before_first, gboolean break_after_last) {
+    if (break_after_last && lines->len > 0) {
+        // written first: a sender's name right before another in the same color would be one with
+        // it, and the text that goes in between them would take the color too
+        GtkTextIter where;
+        insert_at(imhtml, at, "<br>");
+        p_gtk_text_buffer_get_iter_at_mark(imhtml->text_buffer, &where, at);
+        p_gtk_text_iter_backward_char(&where);
+        p_gtk_text_buffer_move_mark(imhtml->text_buffer, at, &where);
+        break_after_last = FALSE;
+    }
     GArray *image_ids = g_array_new(FALSE, FALSE, sizeof(int));
     GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
     for (guint n = 0; n < lines->len; n++) {
