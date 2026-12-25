@@ -23,6 +23,7 @@ import (
 type Handler struct {
 	account          *PurpleAccount
 	username         string
+	proxy_address    string // the account's proxy, if any
 	log              waLog.Logger
 	container        *sqlstore.Container
 	client           *whatsmeow.Client
