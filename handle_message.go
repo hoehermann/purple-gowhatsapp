@@ -136,6 +136,8 @@ func (handler *Handler) describe_cached_message(id string) string {
 
 func escape_text(text string) string {
 	// WhatsApp is a plain-text protocol (allowing < and >), but Pidgin expects HTML (demanding br and swallowing things which are looking like tags)
+	// no word joiner, which shows as nothing: one in a message is where its body starts (see BODY_MARKER in glue/pidgin_edit.c)
+	text = strings.ReplaceAll(text, "\u2060", "")
 	return strings.ReplaceAll(html.EscapeString(text), "\n", "<br>")
 }
 

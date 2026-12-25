@@ -217,7 +217,9 @@ Before these: the conversations logged, as HTML (Preferences, Logging: "HTML", c
 logged), as only those logs are read back; the account's "Number of messages to cache" above zero
 (say 100), so that a message shown can be reacted to, edited and deleted; and the test group with
 well over 100 lines logged (send or receive them, or keep its logs from earlier tests), so that H2
-and H3 reach past one page and past the window.
+and H3 reach past one page and past the window: in two logs at least (a restart of Pidgin begins
+another), each with a picture in it. The menus of messages need them in the cache, which a restart
+empties: send one or two after the last restart, and try the menus on those.
 
 ### H1. A conversation opened
 
@@ -238,7 +240,7 @@ from the buddy list).
 ### H2. Going back
 
 Scroll the test group's conversation, filled as in H1, to its top; then turn the mouse wheel up
-there.
+there, until both logs' pictures have been seen.
 
 * The next 50 older lines of its logs come above, the line read before staying where it was in
   the window; the debug log says `Filled the conversation with <chat> with <n> earlier lines of its
@@ -249,7 +251,9 @@ there.
 ### H3. Kept to a window
 
 With Pidgin's scrollback (`/pidgin/conversations/scrollback_lines` in `prefs.xml`) set low for the
-test, say 120 lines, so that the window is 100, go back as in H2 past 100 lines.
+test, say 120 lines, so that the window is 100, go back as in H2 past 100 lines. Pidgin reads that
+file as it starts only, and writes it as it goes: quit Pidgin, note the value and change it, then
+start Pidgin again; the same to put it back.
 
 * The newest lines go off the end, whole messages, as earlier ones come above (debug log: `Taking
   the lines from <n> of <m> off the conversation's end`); a message coming meanwhile is logged, not
@@ -259,6 +263,10 @@ test, say 120 lines, so that the window is 100, go back as in H2 past 100 lines.
   what comes after that is shown at once again.
 * Sending a message while it stops short takes the conversation to the newest, the message sent
   last, once.
+* A message coming meanwhile, with another tab or window in front, marks the tab as having unseen
+  messages, as one shown does; looking at the tab clears that.
+* With logging turned off for the conversation (its menu Options), a message received, and logging
+  turned on again, going back and sending take nothing off: that message, in no log, stays.
 * A message read back is reacted to, edited and deleted from its menu as any other.
 
-Put the scrollback back afterwards.
+Put the scrollback back afterwards, with Pidgin not running.
