@@ -99,6 +99,7 @@ func gowhatsapp_go_send_message(account *PurpleAccount, who *C.char, message *C.
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// blocking mode
+			handler.note_sent("")
 			if handler.send_message(C.GoString(who), C.GoString(message), Cint_to_bool(is_group)) {
 				return 1 // indicate success for purple
 			} else {
@@ -423,6 +424,30 @@ func purple_display_text_message(account *PurpleAccount, remoteJid string, isGro
 	}
 	if id != nil {
 		cmessage.messageId = C.CString(*id)
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will show that a message was edited: in Pidgin, written over its earlier version.
+ * id is the edited message's ID, original the time it was sent at (zero if not known).
+ */
+func purple_display_edit(account *PurpleAccount, remoteJid string, isGroup bool, senderJid string, pushName *string, timestamp time.Time, original time.Time, text string, id string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_edit),
+		remoteJid: C.CString(remoteJid),
+		senderJid: C.CString(senderJid),
+		messageId: C.CString(id),
+		timestamp: C.time_t(timestamp.Unix()),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(isGroup),
+	}
+	if !original.IsZero() {
+		cmessage.original_timestamp = C.time_t(original.Unix())
+	}
+	if pushName != nil {
+		cmessage.name = C.CString(*pushName)
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }
