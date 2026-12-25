@@ -6,8 +6,10 @@ package main
 import "C"
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,7 +71,7 @@ func (handler *Handler) send_file_bytes(recipient types.JID, isGroup bool, data 
 	case "video/mp4":
 		err = check_mp4(data)
 		if err == nil {
-			msg, err = handler.send_file_video(data, "video/mp4", caption)
+			msg, err = handler.send_file_video(data, "video/mp4", filename, caption)
 		} else {
 			handler.log.Infof("An mp4 video file was provided, but it was invalid due to %v.", err)
 			err = nil // reset error for retrying to send as document
@@ -81,9 +83,20 @@ func (handler *Handler) send_file_bytes(recipient types.JID, isGroup bool, data 
 		}
 	}
 	if msg == nil && err == nil {
+		// its preview by its whole name, whose extension may tell its type
+		var preview []byte
+		var width, height uint32
+		if handler.sends_previews() {
+			preview, width, height = preview_by_thumbnailer(data, preview_mimetype(mimetype, filename), filename)
+		}
 		// WhatsApp server seems to add extention, so we must remove it.
 		filename = strings.TrimSuffix(filename, filepath.Ext(filename))
 		msg, err = handler.send_file_document(data, mimetype, filename, caption)
+		if err == nil && preview != nil {
+			msg.DocumentMessage.JPEGThumbnail = preview
+			msg.DocumentMessage.ThumbnailWidth = proto.Uint32(width)
+			msg.DocumentMessage.ThumbnailHeight = proto.Uint32(height)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload file: %v", err)
@@ -111,6 +124,14 @@ func (handler *Handler) send_file_image(data []byte, mimetype string, caption st
 		FileSHA256:    uploaded.FileSHA256,
 		FileLength:    proto.Uint64(uint64(len(data))),
 	}}
+	// its size and preview, which the receiving apps show before the picture is there
+	if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		msg.ImageMessage.Width = proto.Uint32(uint32(config.Width))
+		msg.ImageMessage.Height = proto.Uint32(uint32(config.Height))
+	}
+	if handler.sends_previews() {
+		msg.ImageMessage.JPEGThumbnail = preview_of_picture(data, mimetype)
+	}
 	if caption != "" {
 		msg.ImageMessage.Caption = proto.String(caption)
 	}
@@ -193,7 +214,7 @@ func (handler *Handler) send_file_audio(data []byte, mimetype string, seconds ui
 	return msg, nil
 }
 
-func (handler *Handler) send_file_video(data []byte, mimetype string, caption string) (*waE2E.Message, error) {
+func (handler *Handler) send_file_video(data []byte, mimetype string, filename string, caption string) (*waE2E.Message, error) {
 	uploaded, err := handler.client.Upload(context.Background(), data, whatsmeow.MediaVideo)
 	if err != nil {
 		return nil, err
@@ -207,6 +228,18 @@ func (handler *Handler) send_file_video(data []byte, mimetype string, caption st
 		FileSHA256:    uploaded.FileSHA256,
 		FileLength:    proto.Uint64(uint64(len(data))),
 	}}
+	// its length, size and preview, which the receiving apps show before the video is there
+	seconds, width, height := video_info(data)
+	if seconds > 0 {
+		msg.VideoMessage.Seconds = proto.Uint32(seconds)
+	}
+	if width > 0 && height > 0 {
+		msg.VideoMessage.Width = proto.Uint32(width)
+		msg.VideoMessage.Height = proto.Uint32(height)
+	}
+	if handler.sends_previews() {
+		msg.VideoMessage.JPEGThumbnail, _, _ = preview_by_thumbnailer(data, mimetype, filename)
+	}
 	if caption != "" {
 		msg.VideoMessage.Caption = proto.String(caption)
 	}

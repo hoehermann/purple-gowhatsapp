@@ -103,6 +103,13 @@ gowhatsapp_add_account_options(GList *account_options)
     account_options = g_list_append(account_options, option);
     #endif
 
+    option = purple_account_option_bool_new( // MEMCHECK: account_options takes ownership
+        "Send previews of pictures, videos and documents (by the desktop's thumbnailers)",
+        GOWHATSAPP_SEND_PREVIEWS_OPTION,
+        TRUE
+        );
+    account_options = g_list_append(account_options, option);
+
     option = purple_account_option_int_new(
         "Maximum linked file-size (MB)",
         GOWHATSAPP_EMBED_MAX_FILE_SIZE_OPTION,
