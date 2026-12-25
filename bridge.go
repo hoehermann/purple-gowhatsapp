@@ -676,3 +676,42 @@ func purple_imgstore_find_by_id(image_id int) []byte {
 
 func main() {
 }
+
+/*
+ * This will block a contact in purple's list of those blocked, or unblock them, as WhatsApp has it.
+ */
+func purple_set_blocked(account *PurpleAccount, remoteJid string, blocked bool) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_blocked),
+		remoteJid: C.CString(remoteJid),
+	}
+	if blocked {
+		cmessage.subtype = 1
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will make purple's list of those blocked WhatsApp's, as a whole; unless complete, those
+ * not in it are kept.
+ */
+func purple_set_blocklist(account *PurpleAccount, jids []string, complete bool) {
+	participants := make([]types.GroupParticipant, 0, len(jids))
+	for _, jid := range jids {
+		parsed, err := types.ParseJID(jid)
+		if err == nil {
+			participants = append(participants, types.GroupParticipant{JID: parsed})
+		}
+	}
+	cmessage := C.struct_gowhatsapp_message{
+		account: account,
+		msgtype: C.char(C.gowhatsapp_message_type_blocked),
+		subtype: 2,
+	}
+	if !complete {
+		cmessage.subtype = 3
+	}
+	cmessage.participants = participants_to_ntcstrarray(participants)
+	C.gowhatsapp_process_message_bridge(cmessage)
+}

@@ -138,6 +138,9 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
         case gowhatsapp_message_type_profile_picture:
             gowhatsapp_handle_profile_picture(gwamsg);
             break;
+        case gowhatsapp_message_type_blocked:
+            gowhatsapp_handle_blocked(gwamsg);
+            break;
         case gowhatsapp_message_type_group:
             gowhatsapp_handle_group(pc, gwamsg);
             break;

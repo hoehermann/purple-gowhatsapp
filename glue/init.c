@@ -129,6 +129,9 @@ static PurplePluginProtocolInfo prpl_info = {
     // managing buddies (contacts)
     .add_buddy = gowhatsapp_add_buddy,
     .tooltip_text = gowhatsapp_tooltip_text,
+    // blocking: libpurple's own "Block" and "Unblock"
+    .add_deny = gowhatsapp_add_deny,
+    .rem_deny = gowhatsapp_rem_deny,
     // file transfer
     .new_xfer = gowhatsapp_new_xfer,
     .send_typing = gowhatsapp_send_typing,
