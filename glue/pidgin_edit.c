@@ -2219,6 +2219,21 @@ static void read_info_log(struct info_reading *reading, const char *path) {
     g_ptr_array_free(lines, TRUE);
 }
 
+/*
+ * The view of a tab just filled back at its top, once laid out: GtkIMHtml, given its size, scrolls
+ * to the end if the text before, that the logs are being read, was shown to its end.
+ */
+static gboolean show_top(gpointer data) {
+    GtkAdjustment *adjustment = ((GtkTextView *)data)->vadjustment;
+    if (adjustment != NULL) {
+        // as gtk_adjustment_set_value() does it
+        adjustment->value = adjustment->lower;
+        g_signal_emit_by_name(adjustment, "value-changed");
+    }
+    g_object_unref(data);
+    return FALSE;
+}
+
 static gboolean read_info_logs(gpointer data) {
     struct info_reading *reading = data;
     // GLib 2.24, as bundled for Windows, has no g_get_monotonic_time
@@ -2241,9 +2256,11 @@ static gboolean read_info_logs(gpointer data) {
     }
     GtkIMHtml *imhtml = (GtkIMHtml *)reading->window->texts[reading->tab];
     p_gtk_imhtml_delete(imhtml, NULL, NULL);
-    // at its top, the newest: not scrolled to the end, as GtkIMHtml does an empty one written to
-    // nor with the comments, which have the messages' IDs for the logs, and which it would show
+    // at its top, the newest (see show_top)
+    // not with the comments, which have the messages' IDs for the logs, and which it would show
     p_gtk_imhtml_append_text_with_images(imhtml, html->str, GTK_IMHTML_NO_SCROLL | GTK_IMHTML_NO_COMMENTS, NULL);
+    // after GTK's own layout and drawing, idle callbacks of higher priorities
+    g_idle_add_full(G_PRIORITY_LOW, show_top, g_object_ref(imhtml), NULL);
     // GtkIMHtml holds its own references by now
     for (guint i = 0; i < reading->image_ids->len; i++) {
         purple_imgstore_unref_by_id(g_array_index(reading->image_ids, int, i));
