@@ -99,6 +99,7 @@ func gowhatsapp_go_send_message(account *PurpleAccount, who *C.char, message *C.
 		setting := purple_get_string(handler.account, C.GOWHATSAPP_ECHO_OPTION, C.GOWHATSAPP_ECHO_CHOICE_ON_SUCCESS)
 		if setting == C.GoString(C.GOWHATSAPP_ECHO_CHOICE_INTERNAL) {
 			// blocking mode
+			handler.note_sent("")
 			if handler.send_message(C.GoString(who), C.GoString(message), Cint_to_bool(is_group)) {
 				return 1 // indicate success for purple
 			} else {
@@ -236,6 +237,7 @@ func gowhatsapp_go_query_groups(account *PurpleAccount) {
 				purple_error(account, fmt.Sprintf("Unable to get list of groups: %#v", err), ERROR_FATAL)
 			} else {
 				for _, group := range groups {
+					handler.learn_group(group, false) // for the forward dialog, fresh
 					group.Participants = handler.groupChatParticipantsLidToPn(group.Participants, "group chat query")
 					purple_update_group(account, group)
 				}
@@ -423,6 +425,60 @@ func purple_display_text_message(account *PurpleAccount, remoteJid string, isGro
 	}
 	if id != nil {
 		cmessage.messageId = C.CString(*id)
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will show that a message was edited: in Pidgin, written over its earlier version.
+ * id is the edited message's ID, original the time it was sent at (zero if not known).
+ */
+func purple_display_edit(account *PurpleAccount, remoteJid string, isGroup bool, senderJid string, pushName *string, timestamp time.Time, original time.Time, text string, id string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_edit),
+		remoteJid: C.CString(remoteJid),
+		senderJid: C.CString(senderJid),
+		messageId: C.CString(id),
+		timestamp: C.time_t(timestamp.Unix()),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(isGroup),
+	}
+	if !original.IsZero() {
+		cmessage.original_timestamp = C.time_t(original.Unix())
+	}
+	if pushName != nil {
+		cmessage.name = C.CString(*pushName)
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will write the line of a message's reactions under it, in Pidgin's window.
+ * See show_reactions for the text.
+ */
+func purple_show_reactions(account *PurpleAccount, remoteJid string, isGroup bool, id string, text string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_reactions),
+		remoteJid: C.CString(remoteJid),
+		messageId: C.CString(id),
+		text:      C.CString(text),
+		isGroup:   bool_to_Cchar(isGroup),
+	}
+	C.gowhatsapp_process_message_bridge(cmessage)
+}
+
+/*
+ * This will strike out, or take out, a message deleted for everyone, where Pidgin's window shows it.
+ */
+func purple_show_deletion(account *PurpleAccount, remoteJid string, isGroup bool, id string) {
+	cmessage := C.struct_gowhatsapp_message{
+		account:   account,
+		msgtype:   C.char(C.gowhatsapp_message_type_deletion),
+		remoteJid: C.CString(remoteJid),
+		messageId: C.CString(id),
+		isGroup:   bool_to_Cchar(isGroup),
 	}
 	C.gowhatsapp_process_message_bridge(cmessage)
 }
