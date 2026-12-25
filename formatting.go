@@ -2,6 +2,7 @@ package main
 
 import (
 	"html"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -73,7 +74,8 @@ func format_inline(text []rune) string {
 // marks are text
 func closing_mark(text []rune, start int, no_closing map[rune]int) int {
 	mark := text[start]
-	for j := start + 2; j < len(text); j++ {
+	// a code span may start right after the mark
+	for j := start + 1; j < len(text); j++ {
 		if text[j] == mark && closes_at(text, j, start) {
 			return j
 		}
@@ -180,6 +182,24 @@ func (marked *marked_text) close(tag string) {
 	marked.text.WriteString(trimmed + mark + written[len(trimmed):])
 }
 
+// Marks closed in a word, with others opened right there: closed before those, which end the word
+// for them; the same ones opened again go on instead
+func (marked *marked_text) close_before_pending(text string) {
+	if len(marked.closing) == 0 || len(marked.pending) == 0 || text == "" {
+		return
+	}
+	same := len(marked.closing) == len(marked.pending)
+	for i := 0; same && i < len(marked.pending); i++ {
+		same = marked.pending[i] == marked.closing[len(marked.closing)-1-i]
+	}
+	if same {
+		marked.pending = nil
+	} else {
+		marked.text.WriteString(strings.Join(marked.closing, ""))
+	}
+	marked.closing = nil
+}
+
 // the marks closed in a word go where it ends
 func (marked *marked_text) close_words(text string) string {
 	if len(marked.closing) == 0 {
@@ -197,6 +217,7 @@ func (marked *marked_text) close_words(text string) string {
 }
 
 func (marked *marked_text) write(text string) {
+	marked.close_before_pending(text)
 	text = marked.close_words(text)
 	if len(marked.pending) > 0 {
 		trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
@@ -228,27 +249,40 @@ func (marked *marked_text) String() string {
 	return marked.text.String() + strings.Join(marked.closing, "")
 }
 
+// the commands with an argument, which is a message's ID or part of its text, or a time
+var formatted_commands = []string{"?reply", "?r", "?edit", "?e", "?delete", "?react", "?vote", "?expire"}
+
 /*
- * A command, as ?reply ID, written in a formatting all through, is taken out of it: the
- * formatting is the text's after the command and its argument.
+ * A command, as ?reply ID, written in a formatting, is taken out of it, wherever that ends: what
+ * is left of the formatting is the text's after the command and its argument. Other text starting
+ * so, or marks that close nowhere, are left as written.
  */
 func command_outside_marks(text string) string {
 	lead := len(text) - len(strings.TrimLeft(text, "*_~"))
-	if lead == 0 || lead >= len(text) || text[lead] != '?' {
+	if lead == 0 {
 		return text
 	}
-	marks := []rune(text[:lead])
-	for i, j := 0, len(marks)-1; i < j; i, j = i+1, j-1 {
-		marks[i], marks[j] = marks[j], marks[i]
+	marks := text[:lead] // those still open, the last the innermost
+	parts := strings.SplitN(text[lead:], " ", 3)
+	for i := 0; i < len(parts) && i < 2; i++ {
+		for marks != "" && strings.HasSuffix(parts[i], marks[len(marks)-1:]) {
+			parts[i] = parts[i][:len(parts[i])-1]
+			marks = marks[:len(marks)-1]
+		}
 	}
-	closing := string(marks)
-	if !strings.HasSuffix(text, closing) || len(text) < 2*lead {
+	if !slices.Contains(formatted_commands, parts[0]) {
 		return text
 	}
-	inner := text[lead : len(text)-lead]
-	parts := strings.SplitN(inner, " ", 3)
 	if len(parts) < 3 {
-		return inner
+		if marks != "" {
+			return text
+		}
+		return strings.Join(parts, " ")
 	}
-	return parts[0] + " " + parts[1] + " " + text[:lead] + parts[2] + closing
+	for i := range marks {
+		if strings.Count(parts[2], marks[i:i+1]) < strings.Count(marks, marks[i:i+1]) {
+			return text
+		}
+	}
+	return parts[0] + " " + parts[1] + " " + marks + parts[2]
 }

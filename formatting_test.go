@@ -21,6 +21,7 @@ func TestEscapeText(t *testing.T) {
 		"```\nif a < b {\n}\n```done": `<font face="monospace"><br>if a &lt; b {<br>}<br></font>done`,
 		"*Привіт*, _світе_":           "<b>Привіт</b>, <i>світе</i>",
 		"*a `b* c` d*":                "<b>a <font face=\"monospace\">b* c</font> d</b>",
+		"*`b* c` d*":                  "<b><font face=\"monospace\">b* c</font> d</b>",
 		"```x```> not a quote":        `<font face="monospace">x</font>&gt; not a quote`,
 	}
 	for in, want := range cases {
@@ -43,6 +44,11 @@ func TestDecomposeHtml(t *testing.T) {
 		"word<b>bold</b>":                   "*wordbold*",
 		"<b>bold</b>word end":               "*boldword* end",
 		"half<i>way</i> through":            "_halfway_ through",
+		"<b>bold</b><i>italic</i>":          "*bold*_italic_",
+		"<b>bold</b><i>ital</i>ic end":      "*bold*_italic_ end",
+		"<b>bold</b><i></i>er end":          "*bolder* end",
+		"<b>one</b><b> two</b>":             "*one two*",
+		"<b>bold</b><i> spaced</i>":         "*bold* _spaced_",
 	}
 	for in, want := range cases {
 		got, _, err := decompose_html(in)
@@ -58,6 +64,13 @@ func TestCommandOutsideMarks(t *testing.T) {
 		"*_?edit ABC new text_*": "?edit ABC *_new text_*",
 		"?reply ABC *answer*":    "?reply ABC *answer*",
 		"*bold*":                 "*bold*",
+		"*?reply ID* answer":     "?reply ID answer",
+		"*?reply* ID answer":     "?reply ID answer",
+		"*?reply ID some* more":  "?reply ID *some* more",
+		"*_?reply_ ID* answer":   "?reply ID answer",
+		"*?delete ID*":           "?delete ID",
+		"*?what is this*":        "*?what is this*",
+		"*?reply ID answer":      "*?reply ID answer",
 	}
 	for in, want := range cases {
 		if got := command_outside_marks(in); got != want {
