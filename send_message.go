@@ -205,7 +205,7 @@ func (handler *Handler) send_text_message(recipient types.JID, isGroup bool, pan
 	}
 	msg := &waE2E.Message{Conversation: &body_text}
 	expiration_days := purple_get_int(handler.account, C.GOWHATSAPP_EXPIRATION_OPTION, 0)
-	expiration_seconds := uint32(expiration_days) * 24 * 60 * 60
+	expiration_seconds := expiration_seconds(max(expiration_days, 0))
 	if expiration_seconds > 0 {
 		msg = &waE2E.Message{
 			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
