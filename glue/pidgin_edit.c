@@ -1649,6 +1649,10 @@ static char *write_logged_line(GtkIMHtml *imhtml, history_state *state, const ta
             marked = TRUE;
         }
         if (earlier_part || (later_part && get_mark(buffer, MARK_FIRST, id) == NULL)) {
+            if (later_part) {
+                // found again, as the line of reactions taken out leaves no place in the text valid
+                p_gtk_text_buffer_get_iter_at_mark(buffer, &start, start_mark);
+            }
             set_mark(buffer, MARK_FIRST, id, earlier_part ? &where : &start);
         }
         g_hash_table_insert(written, g_strdup(id), NULL);

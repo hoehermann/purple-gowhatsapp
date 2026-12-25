@@ -14,11 +14,13 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -120,11 +122,28 @@ func extension_of(mimetype string, fallback string) string {
 	return fallback
 }
 
+// Media to be viewed once, which WhatsApp does not forward
+func is_view_once(message *waE2E.Message) bool {
+	return message.GetImageMessage().GetViewOnce() || message.GetVideoMessage().GetViewOnce() || message.GetAudioMessage().GetViewOnce()
+}
+
+// Says so in the media itself, as it is cached without the envelope that says it
+func mark_view_once(message *waE2E.Message) {
+	switch {
+	case message.GetImageMessage() != nil:
+		message.ImageMessage.ViewOnce = proto.Bool(true)
+	case message.GetVideoMessage() != nil:
+		message.VideoMessage.ViewOnce = proto.Bool(true)
+	case message.GetAudioMessage() != nil:
+		message.AudioMessage.ViewOnce = proto.Bool(true)
+	}
+}
+
 // What can be forwarded: a message of the chat, with text or a file, or a location or contact
 func (handler *Handler) forwardable(chat string, id string) *CachedMessage {
 	jid, err := parseJID(chat)
 	cached_message := handler.lookup_cached_message_by_id(id)
-	if err != nil || cached_message == nil || cached_message.Chat.ToNonAD() != jid.ToNonAD() || forwarded_copy(&cached_message.Message) == nil {
+	if err != nil || cached_message == nil || cached_message.Chat.ToNonAD() != jid.ToNonAD() || is_view_once(&cached_message.Message) || forwarded_copy(&cached_message.Message) == nil {
 		return nil
 	}
 	return cached_message
@@ -145,6 +164,10 @@ func (handler *Handler) forward(chat string, id string, to string, label string)
 	}
 	content := forwarded_copy(&cached_message.Message)
 	cached_message = nil
+	if days := purple_get_int(handler.account, C.GOWHATSAPP_EXPIRATION_OPTION, 0); days > 0 && content.ExtendedTextMessage != nil {
+		// text disappears as what is typed does; a number of days too large for the field is cut to what fits
+		content.ExtendedTextMessage.ContextInfo.Expiration = proto.Uint32(uint32(min(int64(days)*24*60*60, math.MaxUint32)))
+	}
 	handler.log.Infof("Forwarding message %s to %s.", id, recipient.String())
 	response, err := handler.client.SendMessage(context.Background(), recipient, content)
 	if err != nil {
@@ -316,7 +339,11 @@ func (handler *Handler) forwarded_file(directory string, file whatsmeow.Download
 			return "", err
 		}
 		path := filepath.Join(sub, name)
-		return path, handler.download_attachment(path, file)
+		if err := handler.download_attachment(path, file); err != nil {
+			os.RemoveAll(sub)
+			return "", err
+		}
+		return path, nil
 	}
 	if path := find_downloaded(sha256_hex, length); path != "" {
 		return path, nil
@@ -494,18 +521,50 @@ func (handler *Handler) watch_groups() {
 		switch evt := evt.(type) {
 		case *events.JoinedGroup:
 			group := evt.GroupInfo
-			go handler.learn_group(&group, true)
+			event := group_event_number()
+			go handler.learn_changed_group(&group, event)
 		case *events.GroupInfo:
+			event := group_event_number()
 			go func() {
 				group, err := handler.client.GetGroupInfo(context.TODO(), evt.JID)
 				if err != nil {
 					handler.log.Warnf("Could not get group %s, for its kind: %v", evt.JID, err)
 					return
 				}
-				handler.learn_group(group, true)
+				handler.learn_changed_group(group, event)
 			}()
 		}
 	})
+}
+
+/*
+ * What events tell of a group is fetched and learnt apart from each other, so that an earlier one's
+ * may come after a later one's: it is older then, and is left. By each connection's groups, the
+ * number of the latest event learnt from.
+ */
+var group_events atomic.Uint64
+var group_events_learnt = map[*Handler]map[string]uint64{}
+var group_events_mutex sync.Mutex // held while one is learnt; taken before group_kinds_mutex
+
+func group_event_number() uint64 {
+	return group_events.Add(1)
+}
+
+func (handler *Handler) learn_changed_group(group *types.GroupInfo, event uint64) {
+	group_events_mutex.Lock()
+	defer group_events_mutex.Unlock()
+	group_kinds_mutex.Lock()
+	closed := handler.groupsClosed
+	group_kinds_mutex.Unlock()
+	jid := group.JID.ToNonAD().String()
+	if closed || event < group_events_learnt[handler][jid] {
+		return
+	}
+	if group_events_learnt[handler] == nil {
+		group_events_learnt[handler] = map[string]uint64{}
+	}
+	group_events_learnt[handler][jid] = event
+	handler.learn_group(group, true)
 }
 
 // tries to get the list of joined groups, and how long apart
@@ -590,6 +649,9 @@ func (handler *Handler) learn_groups() {
 
 // What a connection learnt of its groups, forgotten as it closes; what it still learns is not kept
 func (handler *Handler) forget_groups() {
+	group_events_mutex.Lock()
+	defer group_events_mutex.Unlock()
+	delete(group_events_learnt, handler)
 	group_kinds_mutex.Lock()
 	defer group_kinds_mutex.Unlock()
 	delete(group_kinds, handler)

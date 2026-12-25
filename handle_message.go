@@ -357,6 +357,9 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
 	}
 	handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
+	if evt.IsViewOnce {
+		mark_view_once(message)
+	}
 	// evt.Info still holds the chat and sender as received, before the conversions above
 	handler.add_to_cache(message, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
 }
