@@ -35,10 +35,25 @@ int gowhatsapp_account_exists(PurpleAccount *account) {
  * 
  * Yes, this is indeed neccessary – we checked.
  */
+/*
+ * The thread of the main loop while what it has Go hand over is to be done at once, not later:
+ * at an account's close, which ends the connection before a later turn of the loop.
+ */
+static GThread *at_once_in = NULL;
+
+void gowhatsapp_bridge_at_once(gboolean at_once) {
+    at_once_in = at_once ? g_thread_self() : NULL;
+}
+
 void gowhatsapp_process_message_bridge(gowhatsapp_message_t gwamsg_go) {
     // copying Go-managed struct into heap
     // the strings inside the struct already reside in the heap, according to https://golang.org/cmd/cgo/#hdr-C_references_to_Go
     gowhatsapp_message_t *gwamsg_heap = g_memdup2(&gwamsg_go, sizeof gwamsg_go);
+    // another thread never finds itself here
+    if (at_once_in != NULL && at_once_in == g_thread_self()) {
+        process_message_bridge(gwamsg_heap);
+        return;
+    }
     purple_timeout_add(
         0, // schedule for immediate execution
         process_message_bridge, // handle message in main thread
