@@ -2049,10 +2049,11 @@ static int line_kinds(const char *html) {
     if (strstr(html, "<img ") != NULL || strstr(html, "<IMG ") != NULL) {
         kinds |= 1 << INFO_MEDIA;
     }
-    for (const char *link = strstr(html, "href=\"file:"); link != NULL; link = strstr(link + 1, "href=\"file:")) {
-        const char *end = strchr(link + 6, '"');
+    // (as a link, or bare, as libpurple logs it before Pidgin makes it one)
+    for (const char *link = strstr(html, "file:/"); link != NULL; link = strstr(link + 1, "file:/")) {
+        const char *end = link + strcspn(link, "\"'<> \t\r\n");
         const char *dot = NULL;
-        for (const char *c = link + 6; end != NULL && c < end; c++) {
+        for (const char *c = link; c < end; c++) {
             if (*c == '.') {
                 dot = c + 1;
             }
