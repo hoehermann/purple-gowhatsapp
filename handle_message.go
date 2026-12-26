@@ -181,15 +181,20 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 		return
 	}
 	isEdit := false
+	edited_id := ""
 	{
 		if pm := message.GetProtocolMessage(); pm != nil {
 			if em := pm.GetEditedMessage(); em != nil {
 				message = em
 				isEdit = true
+				edited_id = pm.GetKey().GetID()
 			} else if pm.Type != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE {
 				// the sender deleted a message for everyone
 				// Type must be checked for presence since REVOKE is the enum's zero value
 				text += fmt.Sprintf("deleted %s.", handler.describe_cached_message(pm.GetKey().GetID()))
+				// struck out, or taken out, where it stands
+				purple_show_deletion(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, pm.GetKey().GetID())
+				handler.forget_cached_message(pm.GetKey().GetID())
 			}
 		}
 	}
@@ -243,6 +248,8 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			} else {
 				text += fmt.Sprintf("reacted with %s to %s.", *rm.Text, quote)
 			}
+			// the line of reactions under the message too
+			handler.note_reaction(info.MessageSource.Chat, info.MessageSource.IsGroup, info.MessageSource.Sender, rm.Key.GetID(), rm.GetText())
 		}
 	}
 	{
@@ -331,17 +338,29 @@ func (handler *Handler) handle_message(message *waE2E.Message, info types.Messag
 			}
 		}
 	}
-	if text != "" {
-		if isEdit {
-			text = "[EDIT] " + text
+	if isEdit {
+		// the edited message's new text or caption; its attachments cannot change
+		if text == "" {
+			text = message_text(message)
 		}
+		handler.show_edit(info.MessageSource.Chat, info.MessageSource.IsGroup, info.MessageSource.Sender, &info.PushName, info.Timestamp, edited_id, message, text)
+		return
+	}
+	if text != "" {
 		text := escape_text(text)
 		// note: info.PushName always denotes the sender (not the chat)
 		purple_display_text_message(handler.account, info.MessageSource.Chat.ToNonAD().String(), info.MessageSource.IsGroup, false, info.MessageSource.Sender.ToNonAD().String(), &info.PushName, info.Timestamp, text, &info.ID)
 	}
-	if !isEdit { // edited messages contain the changed texts, but attachments are absent since they cannot be changed
-		handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
-	}
+	handler.handle_attachment(message, info.ID, info.MessageSource, info.Timestamp)
 	// evt.Info still holds the chat and sender as received, before the conversions above
 	handler.add_to_cache(message, info.ID, info.MessageSource.Chat, info.MessageSource.Sender, evt.Info.MessageSource, info.Timestamp)
+	/* Unread until seen here, or read elsewhere (see read_sync.go), and its receipt, as the setting
+	 * says when: not for our own, nor an edit (of a message receipted already), nor a status
+	 * (which would tell its author it was viewed) */
+	if !evt.Info.IsFromMe && !isEdit && evt.Info.Chat != types.StatusBroadcastJID {
+		chat := info.MessageSource.Chat.ToNonAD()
+		handler.note_unread(chat, evt.Info.ID, evt.Info.Chat, evt.Info.Sender)
+		handler.mark_read_defer(evt.Info.ID, chat, evt.Info.Chat, evt.Info.Sender)
+		handler.mark_read_if_on_receival(chat)
+	}
 }

@@ -88,6 +88,7 @@ func (handler *Handler) eventHandler(rawEvt interface{}) {
 	case *events.Message:
 		handler.handle_message(evt.Message, evt.Info, evt)
 	case *events.Receipt:
+		handler.handle_read_elsewhere(evt)
 		switch evt.Type {
 		case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
 			log.Infof("%v was read by %s at %s", evt.MessageIDs, evt.SourceString(), evt.Timestamp)

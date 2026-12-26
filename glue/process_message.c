@@ -1,4 +1,5 @@
 #include "gowhatsapp.h"
+#include "pidgin_edit.h"
 #include "constants.h"
 #include "libwhatsmeow.h" // for gowhatsapp_go_query_contacts
 
@@ -116,6 +117,24 @@ gowhatsapp_process_message(gowhatsapp_message_t *gwamsg)
         case gowhatsapp_message_type_text:
             if (!gowhatsapp_message_is_old(gwamsg)) {
                 gowhatsapp_display_text_message(gwamsg->account, gwamsg->senderJid, gwamsg->remoteJid, gwamsg->text, gwamsg->timestamp, gwamsg->isGroup, gwamsg->isOutgoing, gwamsg->name, 0, gwamsg->messageId);
+            }
+            break;
+        case gowhatsapp_message_type_deletion:
+            gowhatsapp_show_deletion(gwamsg);
+            break;
+        case gowhatsapp_message_type_reactions:
+            gowhatsapp_show_reactions(gwamsg);
+            break;
+        case gowhatsapp_message_type_read_elsewhere: {
+            PurpleConversation *conv = purple_find_conversation_with_account(gwamsg->isGroup ? PURPLE_CONV_TYPE_CHAT : PURPLE_CONV_TYPE_IM, gwamsg->remoteJid, gwamsg->account);
+            if (conv != NULL) {
+                gowhatsapp_pidgin_read_elsewhere(conv);
+            }
+            break;
+        }
+        case gowhatsapp_message_type_edit:
+            if (!gowhatsapp_message_is_old(gwamsg)) {
+                gowhatsapp_show_edit(gwamsg);
             }
             break;
         case gowhatsapp_message_type_system:

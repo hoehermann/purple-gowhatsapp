@@ -7,23 +7,36 @@ import "C"
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
 )
 
 /*
- * Puts ID and sender of a received message in the store.
+ * The receipts waiting, reached from whatsmeow's events and from purple's main loop: kept under
+ * the chat as purple names it, sent to the chat as WhatsApp addressed the message (a hidden ID's
+ * chat, say), which is kept here by the former.
+ */
+var receipts_lock sync.Mutex
+var receipt_chats = map[types.JID]types.JID{}
+
+/*
+ * Puts ID and sender of a received message in the store: chat as purple names it, to_chat and
+ * sender as the message came, for the receipt.
  *
  * Except if the purple setting is "never send receipts". Then it does nothing.
  */
-func (handler *Handler) mark_read_defer(id types.MessageID, chat types.JID, sender types.JID) {
+func (handler *Handler) mark_read_defer(id types.MessageID, chat types.JID, to_chat types.JID, sender types.JID) {
 	default_setting := C.GOWHATSAPP_SEND_RECEIPT_CHOICE_ON_ANSWER
 	never := C.GoString(C.GOWHATSAPP_SEND_RECEIPT_CHOICE_NEVER)
 	setting := purple_get_string(handler.account, C.GOWHATSAPP_SEND_RECEIPT_OPTION, default_setting)
 	if never == setting {
 		return
 	}
+	receipts_lock.Lock()
+	defer receipts_lock.Unlock()
+	receipt_chats[chat] = to_chat
 
 	// append to map of map of ids
 	// I really could go for a python defaultdict here
@@ -94,10 +107,19 @@ func (handler *Handler) mark_read_conversation(chat string) {
  * mark_read_defer(…) should have been called before.
  */
 func (handler *Handler) mark_read_unconditionally(chat types.JID) {
+	receipts_lock.Lock()
 	senders, ok := handler.deferredReceipts[chat]
+	to_chat, known := receipt_chats[chat]
+	// sent once: taken out
+	delete(handler.deferredReceipts, chat)
+	delete(receipt_chats, chat)
+	receipts_lock.Unlock()
+	if !known {
+		to_chat = chat
+	}
 	if ok {
 		for sender, ids := range senders {
-			handler.mark_read(ids, chat, sender)
+			handler.mark_read(ids, to_chat, sender)
 		}
 	}
 }
