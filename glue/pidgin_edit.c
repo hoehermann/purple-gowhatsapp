@@ -2033,8 +2033,9 @@ static gboolean screen_blanked(void) {
 static gboolean conversation_shown(PurpleConversation *conv) {
     PidginWindow *win = get_imhtml(conv) != NULL ? PIDGIN_CONVERSATION(conv)->win : NULL;
     GtkWidget *window = win != NULL ? win->window : NULL;
+    // GTK_WIDGET_MAPPED() would check the type through gtk_object_get_type, not looked up
     return window != NULL && p_pidgin_conv_window_get_active_conversation(win) == conv &&
-        GTK_WIDGET_MAPPED(window) && window->window != NULL && !(p_gdk_window_get_state(window->window) & GDK_WINDOW_STATE_ICONIFIED);
+        (((GtkObject *)window)->flags & GTK_MAPPED) && window->window != NULL && !(p_gdk_window_get_state(window->window) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
 static gboolean conversation_focused(PurpleConversation *conv) {
